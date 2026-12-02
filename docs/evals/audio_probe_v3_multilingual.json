@@ -1,0 +1,5602 @@
+{
+ "cases": [
+  {
+   "case": "en0",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "mono",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt0",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es0",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "fr0",
+   "detected": [
+    "fr"
+   ],
+   "expected": [
+    "fr"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "fr",
+   "language_confident": true,
+   "primary": "fr",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de0",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "it0",
+   "detected": [
+    "it"
+   ],
+   "expected": [
+    "it"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "it",
+   "language_confident": true,
+   "primary": "it",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl0",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pl0",
+   "detected": [
+    "pl"
+   ],
+   "expected": [
+    "pl"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "pl",
+   "language_confident": true,
+   "primary": "pl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru0",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk0",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "tr0",
+   "detected": [
+    "tr"
+   ],
+   "expected": [
+    "tr"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "tr",
+   "language_confident": true,
+   "primary": "tr",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ar0",
+   "detected": [
+    "ar"
+   ],
+   "expected": [
+    "ar"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ar",
+   "language_confident": true,
+   "primary": "ar",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi0",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "zh0",
+   "detected": [
+    "zh"
+   ],
+   "expected": [
+    "zh"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "zh",
+   "language_confident": true,
+   "primary": "zh",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja0",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko0",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "vi0",
+   "detected": [
+    "vi"
+   ],
+   "expected": [
+    "vi"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "vi",
+   "language_confident": true,
+   "primary": "vi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hu0",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ro0",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "da0",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en0:8+pt0:1:minor_first",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_1s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en0:8+pt0:1:minor_last",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_1s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en0:8+pt0:3:minor_first",
+   "detected": [
+    "en",
+    "pt"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en0:8+pt0:3:minor_last",
+   "detected": [
+    "en",
+    "pt"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en0:8+pt0:6:minor_first",
+   "detected": [
+    "en",
+    "pt"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en0:8+pt0:6:minor_last",
+   "detected": [
+    "en",
+    "pt"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt0:8+es0:1:minor_first",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt0:8+es0:1:minor_last",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt0:8+es0:3:minor_first",
+   "detected": [
+    "pt",
+    "es"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt0:8+es0:3:minor_last",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt0:8+es0:6:minor_first",
+   "detected": [
+    "pt",
+    "es"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt0:8+es0:6:minor_last",
+   "detected": [
+    "pt",
+    "es"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru0:8+uk0:1:minor_first",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru0:8+uk0:1:minor_last",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru0:8+uk0:3:minor_first",
+   "detected": [
+    "ru",
+    "uk"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru0:8+uk0:3:minor_last",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru0:8+uk0:6:minor_first",
+   "detected": [
+    "ru",
+    "uk"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": false,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru0:8+uk0:6:minor_last",
+   "detected": [
+    "ru",
+    "uk"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": false,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de0:8+nl0:1:minor_first",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de0:8+nl0:1:minor_last",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de0:8+nl0:3:minor_first",
+   "detected": [
+    "de",
+    "nl"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de0:8+nl0:3:minor_last",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de0:8+nl0:6:minor_first",
+   "detected": [
+    "de",
+    "nl"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": false,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de0:8+nl0:6:minor_last",
+   "detected": [
+    "de",
+    "nl"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja0:8+ko0:1:minor_first",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja0:8+ko0:1:minor_last",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja0:8+ko0:3:minor_first",
+   "detected": [
+    "ja",
+    "ko"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja0:8+ko0:3:minor_last",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja0:8+ko0:6:minor_first",
+   "detected": [
+    "ko",
+    "ja"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": false,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja0:8+ko0:6:minor_last",
+   "detected": [
+    "ja",
+    "ko"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": false,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi0:8+en0:1:minor_first",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi0:8+en0:1:minor_last",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi0:8+en0:3:minor_first",
+   "detected": [
+    "hi",
+    "en"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi0:8+en0:3:minor_last",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi0:8+en0:6:minor_first",
+   "detected": [
+    "hi",
+    "en"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": false,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi0:8+en0:6:minor_last",
+   "detected": [
+    "hi",
+    "en"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": false,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "bed0",
+   "detected": [],
+   "expected": [],
+   "group": "instrumental_control",
+   "has_en": false,
+   "has_music": true,
+   "label": "music",
+   "language_confident": false,
+   "primary": null,
+   "pure_en": false,
+   "speech_ratio": 0.0
+  },
+  {
+   "case": "en0+bed0@-6",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_-6dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.1111111111111111
+  },
+  {
+   "case": "en0+bed0@0",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_+0dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.1111111111111111
+  },
+  {
+   "case": "en0+bed0@6",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_+6dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.1111111111111111
+  },
+  {
+   "case": "pt0+bed0@-6",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_-6dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.3333333333333333
+  },
+  {
+   "case": "pt0+bed0@0",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_+0dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.3333333333333333
+  },
+  {
+   "case": "pt0+bed0@6",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_+6dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.3333333333333333
+  },
+  {
+   "case": "en1",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "mono",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt1",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es1",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "fr1",
+   "detected": [
+    "fr"
+   ],
+   "expected": [
+    "fr"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "fr",
+   "language_confident": true,
+   "primary": "fr",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de1",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "it1",
+   "detected": [
+    "it"
+   ],
+   "expected": [
+    "it"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "it",
+   "language_confident": true,
+   "primary": "it",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl1",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pl1",
+   "detected": [
+    "pl"
+   ],
+   "expected": [
+    "pl"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "pl",
+   "language_confident": true,
+   "primary": "pl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru1",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk1",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "tr1",
+   "detected": [
+    "tr"
+   ],
+   "expected": [
+    "tr"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "tr",
+   "language_confident": true,
+   "primary": "tr",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ar1",
+   "detected": [
+    "ar"
+   ],
+   "expected": [
+    "ar"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ar",
+   "language_confident": true,
+   "primary": "ar",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi1",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "zh1",
+   "detected": [
+    "zh"
+   ],
+   "expected": [
+    "zh"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "zh",
+   "language_confident": true,
+   "primary": "zh",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja1",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko1",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "vi1",
+   "detected": [
+    "vi"
+   ],
+   "expected": [
+    "vi"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "vi",
+   "language_confident": true,
+   "primary": "vi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hu1",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ro1",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "da1",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt1:8+en1:1:minor_first",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt1:8+en1:1:minor_last",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt1:8+en1:3:minor_first",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt1:8+en1:3:minor_last",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt1:8+en1:6:minor_first",
+   "detected": [
+    "pt",
+    "en"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt1:8+en1:6:minor_last",
+   "detected": [
+    "pt",
+    "en"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es1:8+pt1:1:minor_first",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es1:8+pt1:1:minor_last",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es1:8+pt1:3:minor_first",
+   "detected": [
+    "es",
+    "pt"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es1:8+pt1:3:minor_last",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es1:8+pt1:6:minor_first",
+   "detected": [
+    "es",
+    "pt"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": false,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es1:8+pt1:6:minor_last",
+   "detected": [
+    "es",
+    "pt"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk1:8+ru1:1:minor_first",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk1:8+ru1:1:minor_last",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk1:8+ru1:3:minor_first",
+   "detected": [
+    "uk",
+    "ru"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk1:8+ru1:3:minor_last",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk1:8+ru1:6:minor_first",
+   "detected": [
+    "uk",
+    "ru"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": false,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk1:8+ru1:6:minor_last",
+   "detected": [
+    "uk",
+    "ru"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": false,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl1:8+de1:1:minor_first",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl1:8+de1:1:minor_last",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl1:8+de1:3:minor_first",
+   "detected": [
+    "nl",
+    "de"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl1:8+de1:3:minor_last",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl1:8+de1:6:minor_first",
+   "detected": [
+    "nl",
+    "de"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": false,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl1:8+de1:6:minor_last",
+   "detected": [
+    "nl",
+    "de"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": false,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko1:8+ja1:1:minor_first",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko1:8+ja1:1:minor_last",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko1:8+ja1:3:minor_first",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko1:8+ja1:3:minor_last",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko1:8+ja1:6:minor_first",
+   "detected": [
+    "ko",
+    "ja"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": false,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko1:8+ja1:6:minor_last",
+   "detected": [
+    "ko",
+    "ja"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en1:8+hi1:1:minor_first",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_1s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en1:8+hi1:1:minor_last",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_1s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en1:8+hi1:3:minor_first",
+   "detected": [
+    "en",
+    "hi"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en1:8+hi1:3:minor_last",
+   "detected": [
+    "en",
+    "hi"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en1:8+hi1:6:minor_first",
+   "detected": [
+    "en",
+    "hi"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en1:8+hi1:6:minor_last",
+   "detected": [
+    "en",
+    "hi"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "bed1",
+   "detected": [],
+   "expected": [],
+   "group": "instrumental_control",
+   "has_en": false,
+   "has_music": true,
+   "label": "music",
+   "language_confident": false,
+   "primary": null,
+   "pure_en": false,
+   "speech_ratio": 0.0
+  },
+  {
+   "case": "en1+bed1@-6",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_-6dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.2222222222222222
+  },
+  {
+   "case": "en1+bed1@0",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_+0dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.2222222222222222
+  },
+  {
+   "case": "en1+bed1@6",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_+6dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.2222222222222222
+  },
+  {
+   "case": "pt1+bed1@-6",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_-6dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.2222222222222222
+  },
+  {
+   "case": "pt1+bed1@0",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_+0dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.2222222222222222
+  },
+  {
+   "case": "pt1+bed1@6",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_+6dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.2222222222222222
+  },
+  {
+   "case": "en2",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "mono",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt2",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es2",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "fr2",
+   "detected": [
+    "fr"
+   ],
+   "expected": [
+    "fr"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "fr",
+   "language_confident": true,
+   "primary": "fr",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de2",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "it2",
+   "detected": [
+    "it"
+   ],
+   "expected": [
+    "it"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "it",
+   "language_confident": true,
+   "primary": "it",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl2",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pl2",
+   "detected": [
+    "pl"
+   ],
+   "expected": [
+    "pl"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "pl",
+   "language_confident": true,
+   "primary": "pl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru2",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk2",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "tr2",
+   "detected": [
+    "tr"
+   ],
+   "expected": [
+    "tr"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "tr",
+   "language_confident": true,
+   "primary": "tr",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ar2",
+   "detected": [
+    "ar"
+   ],
+   "expected": [
+    "ar"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ar",
+   "language_confident": true,
+   "primary": "ar",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi2",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "zh2",
+   "detected": [
+    "zh"
+   ],
+   "expected": [
+    "zh"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "zh",
+   "language_confident": true,
+   "primary": "zh",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja2",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko2",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "vi2",
+   "detected": [
+    "vi"
+   ],
+   "expected": [
+    "vi"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "vi",
+   "language_confident": true,
+   "primary": "vi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hu2",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ro2",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "da2",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en2:8+pt2:1:minor_first",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_1s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en2:8+pt2:1:minor_last",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_1s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en2:8+pt2:3:minor_first",
+   "detected": [
+    "en",
+    "pt"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en2:8+pt2:3:minor_last",
+   "detected": [
+    "en",
+    "pt"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en2:8+pt2:6:minor_first",
+   "detected": [
+    "en",
+    "pt"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en2:8+pt2:6:minor_last",
+   "detected": [
+    "en",
+    "pt"
+   ],
+   "expected": [
+    "en",
+    "pt"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt2:8+es2:1:minor_first",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt2:8+es2:1:minor_last",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt2:8+es2:3:minor_first",
+   "detected": [
+    "pt",
+    "es"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt2:8+es2:3:minor_last",
+   "detected": [
+    "pt",
+    "es"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt2:8+es2:6:minor_first",
+   "detected": [
+    "pt",
+    "es"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt2:8+es2:6:minor_last",
+   "detected": [
+    "pt",
+    "es"
+   ],
+   "expected": [
+    "pt",
+    "es"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru2:8+uk2:1:minor_first",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru2:8+uk2:1:minor_last",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru2:8+uk2:3:minor_first",
+   "detected": [
+    "ru",
+    "uk"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru2:8+uk2:3:minor_last",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru2:8+uk2:6:minor_first",
+   "detected": [
+    "ru",
+    "uk"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": false,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru2:8+uk2:6:minor_last",
+   "detected": [
+    "ru",
+    "uk"
+   ],
+   "expected": [
+    "ru",
+    "uk"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": false,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de2:8+nl2:1:minor_first",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de2:8+nl2:1:minor_last",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de2:8+nl2:3:minor_first",
+   "detected": [
+    "de",
+    "nl"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de2:8+nl2:3:minor_last",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de2:8+nl2:6:minor_first",
+   "detected": [
+    "de",
+    "nl"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": false,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de2:8+nl2:6:minor_last",
+   "detected": [
+    "de",
+    "nl"
+   ],
+   "expected": [
+    "de",
+    "nl"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": false,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja2:8+ko2:1:minor_first",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja2:8+ko2:1:minor_last",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja2:8+ko2:3:minor_first",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja2:8+ko2:3:minor_last",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja2:8+ko2:6:minor_first",
+   "detected": [
+    "ja",
+    "ko"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": false,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja2:8+ko2:6:minor_last",
+   "detected": [
+    "ja",
+    "ko"
+   ],
+   "expected": [
+    "ja",
+    "ko"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": false,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi2:8+en2:1:minor_first",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi2:8+en2:1:minor_last",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi2:8+en2:3:minor_first",
+   "detected": [
+    "hi",
+    "en"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi2:8+en2:3:minor_last",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi2:8+en2:6:minor_first",
+   "detected": [
+    "hi",
+    "en"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": false,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi2:8+en2:6:minor_last",
+   "detected": [
+    "hi",
+    "en"
+   ],
+   "expected": [
+    "hi",
+    "en"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "bed2",
+   "detected": [],
+   "expected": [],
+   "group": "instrumental_control",
+   "has_en": false,
+   "has_music": true,
+   "label": "music",
+   "language_confident": false,
+   "primary": null,
+   "pure_en": false,
+   "speech_ratio": 0.0
+  },
+  {
+   "case": "en2+bed2@-6",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_-6dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 0.1111111111111111
+  },
+  {
+   "case": "en2+bed2@0",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_+0dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.1111111111111111
+  },
+  {
+   "case": "en2+bed2@6",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_+6dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.2222222222222222
+  },
+  {
+   "case": "pt2+bed2@-6",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_-6dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.3333333333333333
+  },
+  {
+   "case": "pt2+bed2@0",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_+0dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.3333333333333333
+  },
+  {
+   "case": "pt2+bed2@6",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_+6dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.3333333333333333
+  },
+  {
+   "case": "en3",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "mono",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt3",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es3",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "fr3",
+   "detected": [
+    "fr"
+   ],
+   "expected": [
+    "fr"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "fr",
+   "language_confident": true,
+   "primary": "fr",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "de3",
+   "detected": [
+    "de"
+   ],
+   "expected": [
+    "de"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "de",
+   "language_confident": true,
+   "primary": "de",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "it3",
+   "detected": [
+    "it"
+   ],
+   "expected": [
+    "it"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "it",
+   "language_confident": true,
+   "primary": "it",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl3",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pl3",
+   "detected": [
+    "pl"
+   ],
+   "expected": [
+    "pl"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "pl",
+   "language_confident": true,
+   "primary": "pl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ru3",
+   "detected": [
+    "ru"
+   ],
+   "expected": [
+    "ru"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ru",
+   "language_confident": true,
+   "primary": "ru",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk3",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "tr3",
+   "detected": [
+    "tr"
+   ],
+   "expected": [
+    "tr"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "tr",
+   "language_confident": true,
+   "primary": "tr",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ar3",
+   "detected": [
+    "ar"
+   ],
+   "expected": [
+    "ar"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ar",
+   "language_confident": true,
+   "primary": "ar",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hi3",
+   "detected": [
+    "hi"
+   ],
+   "expected": [
+    "hi"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "hi",
+   "language_confident": true,
+   "primary": "hi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "zh3",
+   "detected": [
+    "zh"
+   ],
+   "expected": [
+    "zh"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "zh",
+   "language_confident": true,
+   "primary": "zh",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ja3",
+   "detected": [
+    "ja"
+   ],
+   "expected": [
+    "ja"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ja",
+   "language_confident": true,
+   "primary": "ja",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko3",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "vi3",
+   "detected": [
+    "vi"
+   ],
+   "expected": [
+    "vi"
+   ],
+   "group": "mono",
+   "has_en": false,
+   "has_music": false,
+   "label": "vi",
+   "language_confident": true,
+   "primary": "vi",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "hu3",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ro3",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "da3",
+   "detected": [
+    "other_speech"
+   ],
+   "expected": [
+    "other_speech"
+   ],
+   "group": "unseen",
+   "has_en": false,
+   "has_music": false,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt3:8+en3:1:minor_first",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt3:8+en3:1:minor_last",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt3:8+en3:3:minor_first",
+   "detected": [
+    "pt",
+    "en"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt3:8+en3:3:minor_last",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt3:8+en3:6:minor_first",
+   "detected": [
+    "pt",
+    "en"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "pt3:8+en3:6:minor_last",
+   "detected": [
+    "pt",
+    "en"
+   ],
+   "expected": [
+    "pt",
+    "en"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "pt",
+   "language_confident": false,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es3:8+pt3:1:minor_first",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es3:8+pt3:1:minor_last",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es3:8+pt3:3:minor_first",
+   "detected": [
+    "es",
+    "pt"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es3:8+pt3:3:minor_last",
+   "detected": [
+    "es"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es3:8+pt3:6:minor_first",
+   "detected": [
+    "es",
+    "pt"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": false,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "es3:8+pt3:6:minor_last",
+   "detected": [
+    "es",
+    "pt"
+   ],
+   "expected": [
+    "es",
+    "pt"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "es",
+   "language_confident": true,
+   "primary": "es",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk3:8+ru3:1:minor_first",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk3:8+ru3:1:minor_last",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk3:8+ru3:3:minor_first",
+   "detected": [
+    "uk",
+    "ru"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk3:8+ru3:3:minor_last",
+   "detected": [
+    "uk"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": true,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk3:8+ru3:6:minor_first",
+   "detected": [
+    "uk",
+    "ru"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": false,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "uk3:8+ru3:6:minor_last",
+   "detected": [
+    "uk",
+    "ru"
+   ],
+   "expected": [
+    "uk",
+    "ru"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "uk",
+   "language_confident": false,
+   "primary": "uk",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl3:8+de3:1:minor_first",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl3:8+de3:1:minor_last",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl3:8+de3:3:minor_first",
+   "detected": [
+    "nl",
+    "de"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl3:8+de3:3:minor_last",
+   "detected": [
+    "nl"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl3:8+de3:6:minor_first",
+   "detected": [
+    "nl",
+    "de"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": false,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "nl3:8+de3:6:minor_last",
+   "detected": [
+    "nl",
+    "de"
+   ],
+   "expected": [
+    "nl",
+    "de"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "nl",
+   "language_confident": true,
+   "primary": "nl",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko3:8+ja3:1:minor_first",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko3:8+ja3:1:minor_last",
+   "detected": [
+    "ko"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_1s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko3:8+ja3:3:minor_first",
+   "detected": [
+    "ko",
+    "ja"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko3:8+ja3:3:minor_last",
+   "detected": [
+    "ko",
+    "ja"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_3s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": true,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko3:8+ja3:6:minor_first",
+   "detected": [
+    "ko",
+    "ja"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": false,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "ko3:8+ja3:6:minor_last",
+   "detected": [
+    "ko",
+    "ja"
+   ],
+   "expected": [
+    "ko",
+    "ja"
+   ],
+   "group": "mixed_6s",
+   "has_en": false,
+   "has_music": false,
+   "label": "ko",
+   "language_confident": false,
+   "primary": "ko",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en3:8+hi3:1:minor_first",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_1s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en3:8+hi3:1:minor_last",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_1s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en3:8+hi3:3:minor_first",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en3:8+hi3:3:minor_last",
+   "detected": [
+    "en",
+    "other_speech"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_3s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en3:8+hi3:6:minor_first",
+   "detected": [
+    "en",
+    "hi"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "en3:8+hi3:6:minor_last",
+   "detected": [
+    "en",
+    "hi"
+   ],
+   "expected": [
+    "en",
+    "hi"
+   ],
+   "group": "mixed_6s",
+   "has_en": true,
+   "has_music": false,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 1.0
+  },
+  {
+   "case": "bed3",
+   "detected": [],
+   "expected": [],
+   "group": "instrumental_control",
+   "has_en": false,
+   "has_music": true,
+   "label": "music",
+   "language_confident": false,
+   "primary": null,
+   "pure_en": false,
+   "speech_ratio": 0.0
+  },
+  {
+   "case": "en3+bed3@-6",
+   "detected": [
+    "en",
+    "other_speech"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_-6dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": false,
+   "primary": "en",
+   "pure_en": false,
+   "speech_ratio": 0.1111111111111111
+  },
+  {
+   "case": "en3+bed3@0",
+   "detected": [
+    "other_speech",
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_+0dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "other_speech",
+   "language_confident": false,
+   "primary": "other_speech",
+   "pure_en": false,
+   "speech_ratio": 0.1111111111111111
+  },
+  {
+   "case": "en3+bed3@6",
+   "detected": [
+    "en"
+   ],
+   "expected": [
+    "en"
+   ],
+   "group": "sparse_+6dB",
+   "has_en": true,
+   "has_music": true,
+   "label": "en",
+   "language_confident": true,
+   "primary": "en",
+   "pure_en": true,
+   "speech_ratio": 0.1111111111111111
+  },
+  {
+   "case": "pt3+bed3@-6",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_-6dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.3333333333333333
+  },
+  {
+   "case": "pt3+bed3@0",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_+0dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.3333333333333333
+  },
+  {
+   "case": "pt3+bed3@6",
+   "detected": [
+    "pt"
+   ],
+   "expected": [
+    "pt"
+   ],
+   "group": "sparse_+6dB",
+   "has_en": false,
+   "has_music": true,
+   "label": "pt",
+   "language_confident": true,
+   "primary": "pt",
+   "pure_en": false,
+   "speech_ratio": 0.2222222222222222
+  }
+ ],
+ "dataset": "google/fleurs",
+ "dataset_revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+ "groups": {
+  "instrumental_control": {
+   "exact": 4,
+   "exact_rate": 1.0,
+   "micro_precision": null,
+   "micro_recall": null,
+   "minority_detected": 0,
+   "minority_recall": null,
+   "mixed": 0,
+   "n": 4,
+   "per_language": {},
+   "strict_en_false_pass": 0,
+   "strict_en_negatives": 4,
+   "strict_en_positives": 0,
+   "strict_en_tp": 0,
+   "tag_fn": 0,
+   "tag_fp": 0,
+   "tag_tp": 0
+  },
+  "mixed_1s": {
+   "exact": 0,
+   "exact_rate": 0.0,
+   "micro_precision": 1.0,
+   "micro_recall": 0.5,
+   "minority_detected": 0,
+   "minority_recall": 0.0,
+   "mixed": 48,
+   "n": 48,
+   "per_language": {
+    "de": {
+     "fn": 4,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 4
+    },
+    "en": {
+     "fn": 8,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 8
+    },
+    "es": {
+     "fn": 4,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 4
+    },
+    "hi": {
+     "fn": 4,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 4
+    },
+    "ja": {
+     "fn": 4,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 4
+    },
+    "ko": {
+     "fn": 4,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 4
+    },
+    "nl": {
+     "fn": 4,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 4
+    },
+    "pt": {
+     "fn": 8,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 8
+    },
+    "ru": {
+     "fn": 4,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 4
+    },
+    "uk": {
+     "fn": 4,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.5,
+     "tp": 4
+    }
+   },
+   "strict_en_false_pass": 8,
+   "strict_en_negatives": 48,
+   "strict_en_positives": 0,
+   "strict_en_tp": 0,
+   "tag_fn": 48,
+   "tag_fp": 0,
+   "tag_tp": 48
+  },
+  "mixed_3s": {
+   "exact": 25,
+   "exact_rate": 0.5208,
+   "micro_precision": 0.9865,
+   "micro_recall": 0.7604,
+   "minority_detected": 25,
+   "minority_recall": 0.5208,
+   "mixed": 48,
+   "n": 48,
+   "per_language": {
+    "de": {
+     "fn": 2,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.75,
+     "tp": 6
+    },
+    "en": {
+     "fn": 5,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.6875,
+     "tp": 11
+    },
+    "es": {
+     "fn": 1,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.875,
+     "tp": 7
+    },
+    "hi": {
+     "fn": 2,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.75,
+     "tp": 6
+    },
+    "ja": {
+     "fn": 2,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.75,
+     "tp": 6
+    },
+    "ko": {
+     "fn": 3,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.625,
+     "tp": 5
+    },
+    "nl": {
+     "fn": 2,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.75,
+     "tp": 6
+    },
+    "other_speech": {
+     "fn": 0,
+     "fp": 1,
+     "precision": 0.0,
+     "recall": null,
+     "tp": 0
+    },
+    "pt": {
+     "fn": 2,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.875,
+     "tp": 14
+    },
+    "ru": {
+     "fn": 2,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.75,
+     "tp": 6
+    },
+    "uk": {
+     "fn": 2,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 0.75,
+     "tp": 6
+    }
+   },
+   "strict_en_false_pass": 1,
+   "strict_en_negatives": 48,
+   "strict_en_positives": 0,
+   "strict_en_tp": 0,
+   "tag_fn": 23,
+   "tag_fp": 1,
+   "tag_tp": 73
+  },
+  "mixed_6s": {
+   "exact": 48,
+   "exact_rate": 1.0,
+   "micro_precision": 1.0,
+   "micro_recall": 1.0,
+   "minority_detected": 48,
+   "minority_recall": 1.0,
+   "mixed": 48,
+   "n": 48,
+   "per_language": {
+    "de": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 8
+    },
+    "en": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 16
+    },
+    "es": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 8
+    },
+    "hi": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 8
+    },
+    "ja": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 8
+    },
+    "ko": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 8
+    },
+    "nl": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 8
+    },
+    "pt": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 16
+    },
+    "ru": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 8
+    },
+    "uk": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 8
+    }
+   },
+   "strict_en_false_pass": 0,
+   "strict_en_negatives": 48,
+   "strict_en_positives": 0,
+   "strict_en_tp": 0,
+   "tag_fn": 0,
+   "tag_fp": 0,
+   "tag_tp": 96
+  },
+  "mono": {
+   "exact": 68,
+   "exact_rate": 1.0,
+   "micro_precision": 1.0,
+   "micro_recall": 1.0,
+   "minority_detected": 0,
+   "minority_recall": null,
+   "mixed": 0,
+   "n": 68,
+   "per_language": {
+    "ar": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "de": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "en": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "es": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "fr": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "hi": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "it": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "ja": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "ko": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "nl": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "pl": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "pt": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "ru": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "tr": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "uk": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "vi": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "zh": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    }
+   },
+   "strict_en_false_pass": 0,
+   "strict_en_negatives": 64,
+   "strict_en_positives": 4,
+   "strict_en_tp": 4,
+   "tag_fn": 0,
+   "tag_fp": 0,
+   "tag_tp": 68
+  },
+  "sparse_+0dB": {
+   "exact": 7,
+   "exact_rate": 0.875,
+   "micro_precision": 0.8889,
+   "micro_recall": 1.0,
+   "minority_detected": 0,
+   "minority_recall": null,
+   "mixed": 0,
+   "n": 8,
+   "per_language": {
+    "en": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "other_speech": {
+     "fn": 0,
+     "fp": 1,
+     "precision": 0.0,
+     "recall": null,
+     "tp": 0
+    },
+    "pt": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    }
+   },
+   "strict_en_false_pass": 0,
+   "strict_en_negatives": 4,
+   "strict_en_positives": 4,
+   "strict_en_tp": 3,
+   "tag_fn": 0,
+   "tag_fp": 1,
+   "tag_tp": 8
+  },
+  "sparse_+6dB": {
+   "exact": 8,
+   "exact_rate": 1.0,
+   "micro_precision": 1.0,
+   "micro_recall": 1.0,
+   "minority_detected": 0,
+   "minority_recall": null,
+   "mixed": 0,
+   "n": 8,
+   "per_language": {
+    "en": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "pt": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    }
+   },
+   "strict_en_false_pass": 0,
+   "strict_en_negatives": 4,
+   "strict_en_positives": 4,
+   "strict_en_tp": 4,
+   "tag_fn": 0,
+   "tag_fp": 0,
+   "tag_tp": 8
+  },
+  "sparse_-6dB": {
+   "exact": 7,
+   "exact_rate": 0.875,
+   "micro_precision": 0.8889,
+   "micro_recall": 1.0,
+   "minority_detected": 0,
+   "minority_recall": null,
+   "mixed": 0,
+   "n": 8,
+   "per_language": {
+    "en": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    },
+    "other_speech": {
+     "fn": 0,
+     "fp": 1,
+     "precision": 0.0,
+     "recall": null,
+     "tp": 0
+    },
+    "pt": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 4
+    }
+   },
+   "strict_en_false_pass": 0,
+   "strict_en_negatives": 4,
+   "strict_en_positives": 4,
+   "strict_en_tp": 2,
+   "tag_fn": 0,
+   "tag_fp": 1,
+   "tag_tp": 8
+  },
+  "unseen": {
+   "exact": 12,
+   "exact_rate": 1.0,
+   "micro_precision": 1.0,
+   "micro_recall": 1.0,
+   "minority_detected": 0,
+   "minority_recall": null,
+   "mixed": 0,
+   "n": 12,
+   "per_language": {
+    "other_speech": {
+     "fn": 0,
+     "fp": 0,
+     "precision": 1.0,
+     "recall": 1.0,
+     "tp": 12
+    }
+   },
+   "strict_en_false_pass": 0,
+   "strict_en_negatives": 12,
+   "strict_en_positives": 0,
+   "strict_en_tp": 0,
+   "tag_fn": 0,
+   "tag_fp": 0,
+   "tag_tp": 12
+  }
+ },
+ "model": "mlx-community/embeddinggemma-2-8bit",
+ "model_revision": "7505ef2f8ddef45efef6d060865f27989b3c9cec",
+ "platform": "arm64",
+ "probe_format_version": "3",
+ "probe_sha256": "cb459891f2f7da3bcb5bccb992f9995f65d0eb9df8667510fb285a57853c554b",
+ "script_sha256": "0cfe3c6b2c5b08ceca35916da67f7931c8be216849fea35ada2feaddeb943725",
+ "sources": {
+  "ar": [
+   {
+    "config": "ar_eg",
+    "member": "test/12705782385984839673.wav",
+    "sha256": "2a8ebad574aa04178a925e68abbae7fc468ddc51885eb4b9439ddd903b11471d",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "ar_eg",
+    "member": "test/12707445485350286082.wav",
+    "sha256": "fa5df9b2311cee6c62f77e561af56b8a90868ff4b4ff4676f9ab43abce5eacd4",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "ar_eg",
+    "member": "test/12751013360172820142.wav",
+    "sha256": "49772ae2d6473ee5d505f377c9355e9c848f92bb90c7687cbb9e93e459386aa7",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "ar_eg",
+    "member": "test/12774304790913419976.wav",
+    "sha256": "16eea935b36440c85a0cad1ed7b8dfb7ec1a80bbfbc67ab5791f7002d4847298",
+    "valid_ordinal": 64
+   }
+  ],
+  "da": [
+   {
+    "config": "da_dk",
+    "member": "test/1121110488579655710.wav",
+    "sha256": "1d9df0ef37ba034efef9ee6c6b3f5cf416f4bbe69b71b394fe471e789e14d4a5",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "da_dk",
+    "member": "test/11222611494623156977.wav",
+    "sha256": "df0bad0c3627ad7d9030374626982bfcb9803867bb4604a2b4d830a81cfb0ef4",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "da_dk",
+    "member": "test/11244848568085017046.wav",
+    "sha256": "53420094f5f583acba8d87a5f0cfa5a774e9be0a72228ba419552d6d68448655",
+    "valid_ordinal": 65
+   },
+   {
+    "config": "da_dk",
+    "member": "test/11256021053339568095.wav",
+    "sha256": "c527c1fc8d2b868fbb5409e06505b1f5a35e1e618b0cbc2388ccf6ad2866c57b",
+    "valid_ordinal": 66
+   }
+  ],
+  "de": [
+   {
+    "config": "de_de",
+    "member": "test/11077680548893266669.wav",
+    "sha256": "03eff0531ce0e155e78965deac278d110e97ce57a17579e4d1cd0390adeddeed",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "de_de",
+    "member": "test/1110861974519460653.wav",
+    "sha256": "d9fbad49b6ac3514cc6174d158f62f7a53c1792c66a21e8cd2554eefde3b01dc",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "de_de",
+    "member": "test/11113920537062054485.wav",
+    "sha256": "1839a911e07ebb4118ae91404d6e869d2e3db9d350664815d3854b099dd3817f",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "de_de",
+    "member": "test/11128806973804730946.wav",
+    "sha256": "60c0105fa9da05a3f8f215475ee7d1bf2379758eb5657ab330cd262a4b2504d9",
+    "valid_ordinal": 64
+   }
+  ],
+  "en": [
+   {
+    "config": "en_us",
+    "member": "test/14960809846091330730.wav",
+    "sha256": "af8ecfdc4a4bb6666d07834d8ee4cc7d1d960b28980f3c9aa43a7e3d2e7935b2",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "en_us",
+    "member": "test/1497068838470674354.wav",
+    "sha256": "f673c704eb6f3a8af2b150b3ed349deb21b0919304fa25f2a5a49a4baa0e86db",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "en_us",
+    "member": "test/14982964006464846866.wav",
+    "sha256": "eba6343b41912b99dccbd5750a22c6f534843ee6d83d082d1e922e5514162028",
+    "valid_ordinal": 64
+   },
+   {
+    "config": "en_us",
+    "member": "test/14993919225529607964.wav",
+    "sha256": "4893d04b8a1a371508c28d23809eebe99c5bc621836996f557ce7efda5e66fda",
+    "valid_ordinal": 65
+   }
+  ],
+  "es": [
+   {
+    "config": "es_419",
+    "member": "test/10944171741786227410.wav",
+    "sha256": "a4b96761b3543e00931a89fc85e38e77b7cc3cd962d6350bee2cf802065a7bdb",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "es_419",
+    "member": "test/10961585061602765293.wav",
+    "sha256": "8d9cec528dac2098ffb30ea05b1bdbbd9e293753772fe6e9b37ebc68524e2ed2",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "es_419",
+    "member": "test/10975282397110463233.wav",
+    "sha256": "4f130800649641f53bfe00908baf554105980cfbd164291ac0562840ff66fa72",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "es_419",
+    "member": "test/11027337368287869129.wav",
+    "sha256": "f8815ae7937a462cd2f8dfe3b7437e2a65cc32b4bea3ef3990af63b3e4f260cc",
+    "valid_ordinal": 66
+   }
+  ],
+  "fr": [
+   {
+    "config": "fr_fr",
+    "member": "test/11868760808794373459.wav",
+    "sha256": "041b5a3133653bf512592ac5b86c11c8dc1b88ef4162fcc93e739ee83e230ce9",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "fr_fr",
+    "member": "test/11897674795285346876.wav",
+    "sha256": "61e1a7a39e0638392a96ebb9a4f0912bfa10426bbcd841aec02dc3b8c173b441",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "fr_fr",
+    "member": "test/11910542683193923576.wav",
+    "sha256": "b5904c57f9dd21eb2e9b46813ea43735074babbc48db24249bc1ce8b9b66e024",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "fr_fr",
+    "member": "test/11916362556087332141.wav",
+    "sha256": "54d79de251c168ba93fc9494307f7a1c6b16a160b7678f0af9ca44c76a06c3af",
+    "valid_ordinal": 64
+   }
+  ],
+  "hi": [
+   {
+    "config": "hi_in",
+    "member": "test/12192139752982190546.wav",
+    "sha256": "f602bfc5e577b95b569cb5eb31640ab0c9f36849346f6232704fe616ddb96a99",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "hi_in",
+    "member": "test/12193749519479711646.wav",
+    "sha256": "0e318a2560a40084468712def0a08a0c9dbe134809128dcd6b98265adb8c2d2e",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "hi_in",
+    "member": "test/12261305966768506027.wav",
+    "sha256": "11c99b95593890923d190a247a4ce72b1987f7b290d75359a99d8afb098160e6",
+    "valid_ordinal": 65
+   },
+   {
+    "config": "hi_in",
+    "member": "test/12292618971077991076.wav",
+    "sha256": "c66b649316967a4af9fa14b843bab8fac3557022f0fce28678e436ffae8525f7",
+    "valid_ordinal": 66
+   }
+  ],
+  "hu": [
+   {
+    "config": "hu_hu",
+    "member": "test/11782692325540967234.wav",
+    "sha256": "dbcdab3f9b3d3193f132d7fd43ff5546c0df2784056288a4834110596a55c1b1",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "hu_hu",
+    "member": "test/11823010698638701929.wav",
+    "sha256": "114fcb01305d424847a0d0f9052d7ffa0461642eef6b8bbb8fc719b328738fdd",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "hu_hu",
+    "member": "test/11879538482415407582.wav",
+    "sha256": "3203bc4c0727bf560e01ae85e138a96f178a731041c7bf603b51f26384b58306",
+    "valid_ordinal": 64
+   },
+   {
+    "config": "hu_hu",
+    "member": "test/11881612356483638259.wav",
+    "sha256": "be593b8f083b27d8bcee6dda3a16327757230cafd77d391b591c9d06678d5ca1",
+    "valid_ordinal": 65
+   }
+  ],
+  "it": [
+   {
+    "config": "it_it",
+    "member": "test/11186448838926099836.wav",
+    "sha256": "81e802f16a44e714586c5d975bba912fc47d9fb9cf85a34b3c4b6725624199e7",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "it_it",
+    "member": "test/11191231201416885655.wav",
+    "sha256": "5500f8a45b51bb3d78431234a82df1e30b9dab406f30c2623d4fdb72ba2bbcee",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "it_it",
+    "member": "test/1121305088935168255.wav",
+    "sha256": "3615e91279860f254b00a867bed27b5b68f86fcec8cc05ecb945bac8cf29facf",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "it_it",
+    "member": "test/11220306642761000530.wav",
+    "sha256": "82e8a52e5d040aa752528718b037a82f0adc9b29bc293ce8c588f224cbc92806",
+    "valid_ordinal": 64
+   }
+  ],
+  "ja": [
+   {
+    "config": "ja_jp",
+    "member": "test/11688140237357537206.wav",
+    "sha256": "7d9629971c1fc80d68d847711acd048366be73320939c3673eda90091fc08dfd",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "ja_jp",
+    "member": "test/11711375377447019354.wav",
+    "sha256": "072b69a3420369c5f53585a30bae06805cd385c368e8be6550124d8070bb3280",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "ja_jp",
+    "member": "test/1172545540728635150.wav",
+    "sha256": "0c5f961fcf59c269269d24d7c19615fab23a3099901a0f64409e8e765a1d0dde",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "ja_jp",
+    "member": "test/11728507178922830420.wav",
+    "sha256": "838607a4230cba8efd628ec9e406cd8cfd90d858fa81b67ad20dc2d037c49e5e",
+    "valid_ordinal": 64
+   }
+  ],
+  "ko": [
+   {
+    "config": "ko_kr",
+    "member": "test/13945086694115527705.wav",
+    "sha256": "6ea0a8039749a7ba3ffaa4314a8805a8cb73272ceaeed06ec4fda4ca44430144",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "ko_kr",
+    "member": "test/13962545215242501803.wav",
+    "sha256": "c65314b776f1e8dda7d50f3068581b1514d5faf6c8e90e83fc5082792d419d7e",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "ko_kr",
+    "member": "test/13965243820694498286.wav",
+    "sha256": "148f402dcdce8cfe4a8f98eed6fc77ad76fede57700eb117efb337894f21dc8c",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "ko_kr",
+    "member": "test/14001830473685192920.wav",
+    "sha256": "381f747696bb6d3330d9b00177462b73d14c170e48f4f0cb68d97eb0316a3435",
+    "valid_ordinal": 64
+   }
+  ],
+  "nl": [
+   {
+    "config": "nl_nl",
+    "member": "test/15018017250274518880.wav",
+    "sha256": "cc9ab530e20bab9f5b8aa129d4c94528d3c5674592e09c0c94e59e397d8501da",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "nl_nl",
+    "member": "test/15053475032875009372.wav",
+    "sha256": "a3fb7373dbec44111e638abc2bb7e518436819b2afd09efdb25c0ce6676c6280",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "nl_nl",
+    "member": "test/15206577989567962772.wav",
+    "sha256": "0763f16f7b69f558c91d4fc3bef7b7ee57c790a6cc7316f9b6be298148ff9187",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "nl_nl",
+    "member": "test/15401991240238601642.wav",
+    "sha256": "222fef9e1ee64cb9c37a61414c9817a44b6e983cde70ddfcd56cdf4cdc9502cd",
+    "valid_ordinal": 66
+   }
+  ],
+  "pl": [
+   {
+    "config": "pl_pl",
+    "member": "test/11301049454675657882.wav",
+    "sha256": "793edab05f1bcae758a2ba48c4b2a34fbe01cfbc2c1c4d7f38ee6a01c0d9c4d4",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "pl_pl",
+    "member": "test/11334990754931801368.wav",
+    "sha256": "078a714e7b34886759c36e4f178bb54958baa5a61e7f28ab38e4f741c6c7cd6e",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "pl_pl",
+    "member": "test/11336093023114376743.wav",
+    "sha256": "54d9445dc80f378f5cb03e2897594756d88514709cce14b258cdc955dbe9de0a",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "pl_pl",
+    "member": "test/11419175479434981573.wav",
+    "sha256": "4dfb3bce038a6529af354b003c8d5edbb93bac11c03d06d3d59f0ebc68ffa591",
+    "valid_ordinal": 64
+   }
+  ],
+  "pt": [
+   {
+    "config": "pt_br",
+    "member": "test/11066985343849287536.wav",
+    "sha256": "8ad4cf77736e33eb27d4fe9d700b8da8194e92ce0f1ac4e944779c828359c2df",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "pt_br",
+    "member": "test/11075602351347663471.wav",
+    "sha256": "d4d6ea596e307cb5986d5a98ca91b9f235725d6aa7c453a3845313880037bfcc",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "pt_br",
+    "member": "test/11092468598135920426.wav",
+    "sha256": "2eacf36cf4627019fd86e2e552ec8a9b657b3a7e5839085375bd494d3ec260d1",
+    "valid_ordinal": 64
+   },
+   {
+    "config": "pt_br",
+    "member": "test/11098336312744596708.wav",
+    "sha256": "db8f3d6c72e9d79e2cc2a2c49afec53da3699340645c7e072190a63d4938e9c1",
+    "valid_ordinal": 65
+   }
+  ],
+  "ro": [
+   {
+    "config": "ro_ro",
+    "member": "test/11279894292707007690.wav",
+    "sha256": "40c91aefe6e1c8b6a8631776611d4fc734938bc003288441b7a5f344db06858a",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "ro_ro",
+    "member": "test/11292472439621250796.wav",
+    "sha256": "c1cd3577481d44eb1bd6a2e47f03dc283a9697dcc4c7af36b35c0625c2c3fceb",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "ro_ro",
+    "member": "test/11329635016049644168.wav",
+    "sha256": "d626e58450231156fa748c185cb48ce4b987bace07ce43e64447c35d1f13b559",
+    "valid_ordinal": 64
+   },
+   {
+    "config": "ro_ro",
+    "member": "test/11335201439276404782.wav",
+    "sha256": "2e4cfdaf6cef0d352efa96cec6ff26a86b25067df885c795a193f072cca73fdd",
+    "valid_ordinal": 65
+   }
+  ],
+  "ru": [
+   {
+    "config": "ru_ru",
+    "member": "test/11280917661293593299.wav",
+    "sha256": "905b3164cf1a5e53fe8e85d4a9f85a9993af002c9c4e99a87dff8b7be5463dbd",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "ru_ru",
+    "member": "test/11285305154211545636.wav",
+    "sha256": "9d754c9d02125663fbfa26119020f0c8970374594f64faf79f9cd3dce5f0bbec",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "ru_ru",
+    "member": "test/11285557573880957462.wav",
+    "sha256": "f43f05ad508753b3bdd0667f901cd3c669307bca87e545f0ee3a7ea4cc3acdce",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "ru_ru",
+    "member": "test/11289350897312084530.wav",
+    "sha256": "c7847c436acccba00c8f4d57894f292e6d414d31520ee001309de29c0cf543e5",
+    "valid_ordinal": 64
+   }
+  ],
+  "tr": [
+   {
+    "config": "tr_tr",
+    "member": "test/11928701483349240.wav",
+    "sha256": "996d6b0f20f76ffc2d27cec23d055b466caec96d90f614cb0a7094f4b1930ce0",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "tr_tr",
+    "member": "test/12009541597302521253.wav",
+    "sha256": "2f1f738a1e51a8f369e3b868391fdeccd7c975bb3dece0fdc44f287a89cec834",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "tr_tr",
+    "member": "test/12037088367168976932.wav",
+    "sha256": "e0e8b7e03bb5bc6499cf4675472863aea6ecd8bb121f3c2423d641e3f13322a0",
+    "valid_ordinal": 63
+   },
+   {
+    "config": "tr_tr",
+    "member": "test/12039175985148478212.wav",
+    "sha256": "9f37bff34ebed3105fbca742bfd7dbb95f9c3fb6f3d03aa2e9f7e18fd8443993",
+    "valid_ordinal": 64
+   }
+  ],
+  "uk": [
+   {
+    "config": "uk_ua",
+    "member": "test/12372260898975159391.wav",
+    "sha256": "f25728c2d1615f3608c1f6af4c2abf47f842835137780390f2d195b0f7935ebb",
+    "valid_ordinal": 64
+   },
+   {
+    "config": "uk_ua",
+    "member": "test/12386483216295646639.wav",
+    "sha256": "45c3c8745f55ef9a343fc3e96c4bc3085e69f68450696c90c1254cd716ee6363",
+    "valid_ordinal": 65
+   },
+   {
+    "config": "uk_ua",
+    "member": "test/12459749038490349939.wav",
+    "sha256": "5631e656581fd2eb2c832bba49b8cbea212b5135b305a67ebaecdadf6e9eba42",
+    "valid_ordinal": 67
+   },
+   {
+    "config": "uk_ua",
+    "member": "test/1249188481749626137.wav",
+    "sha256": "f237db6da54213c5dcd9c1a56fa16d54e26851599065e8aa80b916f2e862c41e",
+    "valid_ordinal": 68
+   }
+  ],
+  "vi": [
+   {
+    "config": "vi_vn",
+    "member": "test/11421402177781552960.wav",
+    "sha256": "2fce39cf7e4270ab6351e6e217eb23b6ad5bd144b5f40a1f22ab411e4f969c3b",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "vi_vn",
+    "member": "test/11450293425955231943.wav",
+    "sha256": "a976cdb5d1363554cd0d1b12e7c854f955101977424fc82fea7ab009e5bdedb1",
+    "valid_ordinal": 62
+   },
+   {
+    "config": "vi_vn",
+    "member": "test/11453833847884158456.wav",
+    "sha256": "ca4eba1f18316c32fa392a271eb9243f65b3df4d2517548ec362b95ca1ad4d3a",
+    "valid_ordinal": 64
+   },
+   {
+    "config": "vi_vn",
+    "member": "test/11456470895740119515.wav",
+    "sha256": "c6bde9c25581f73fdfee9b18bdd442b29ff96f559fced231042f96b70df84dcf",
+    "valid_ordinal": 65
+   }
+  ],
+  "zh": [
+   {
+    "config": "cmn_hans_cn",
+    "member": "test/11054147385689090819.wav",
+    "sha256": "996b4c14f935f72cb4cc669e1b288cd63a5e63e4fe9b1f09376b685fa8e2477a",
+    "valid_ordinal": 61
+   },
+   {
+    "config": "cmn_hans_cn",
+    "member": "test/11109877895501140381.wav",
+    "sha256": "e99d7e1fe64ac91fb0af78e6f273909d0fa6a5aa7d5c6ced8b1ad6b4b50839f6",
+    "valid_ordinal": 64
+   },
+   {
+    "config": "cmn_hans_cn",
+    "member": "test/11116223796032847225.wav",
+    "sha256": "3e4a7a70ff4f134224c6dc8e56e0e847552e3b1e7675689af5abde2aad66182c",
+    "valid_ordinal": 65
+   },
+   {
+    "config": "cmn_hans_cn",
+    "member": "test/11127960830093749545.wav",
+    "sha256": "5c5673e113b3887e7bea6dae93418eb75d778a0e532410382252c05670cb2854",
+    "valid_ordinal": 66
+   }
+  ]
+ },
+ "split": "test",
+ "upstream_license": "CC-BY-4.0",
+ "versions": {
+  "mlx": "0.32.5",
+  "mlx-vlm": "0.8.1",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "transformers": "5.24.1"
+ }
+}

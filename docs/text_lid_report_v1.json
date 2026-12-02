@@ -1,0 +1,424 @@
+{
+  "format_version": "1",
+  "probe_kind": "lid",
+  "tap_point": "layer_02",
+  "tap_layer": 2,
+  "pooling": "body_mean_l2",
+  "feature_dim": 512,
+  "window_tokens": 64,
+  "hop_tokens": 32,
+  "single_window_max": 80,
+  "classes": [
+    "en",
+    "pt",
+    "es",
+    "fr",
+    "de",
+    "it",
+    "nl",
+    "pl",
+    "ru",
+    "uk",
+    "tr",
+    "ar",
+    "hi",
+    "zh",
+    "ja",
+    "ko",
+    "vi",
+    "other_lang",
+    "code",
+    "noise"
+  ],
+  "selected_C": 0.25,
+  "temperature": 0.92951,
+  "threshold_policy": "uniform_calibrated_0.65",
+  "class_thresholds": {
+    "en": 0.65,
+    "pt": 0.65,
+    "es": 0.65,
+    "fr": 0.65,
+    "de": 0.65,
+    "it": 0.65,
+    "nl": 0.65,
+    "pl": 0.65,
+    "ru": 0.65,
+    "uk": 0.65,
+    "tr": 0.65,
+    "ar": 0.65,
+    "hi": 0.65,
+    "zh": 0.65,
+    "ja": 0.65,
+    "ko": 0.65,
+    "vi": 0.65,
+    "other_lang": 0.65,
+    "code": 0.65,
+    "noise": 0.65
+  },
+  "oof_pr98_thresholds": {
+    "en": 0.65,
+    "pt": 0.65,
+    "es": 0.65,
+    "fr": 0.65,
+    "de": 0.65,
+    "it": 0.65,
+    "nl": 0.65,
+    "pl": 0.65,
+    "ru": 0.65,
+    "uk": 0.65,
+    "tr": 0.65,
+    "ar": 0.65,
+    "hi": 0.65,
+    "zh": 0.65,
+    "ja": 0.65,
+    "ko": 0.65,
+    "vi": 0.65,
+    "other_lang": 0.65,
+    "code": 0.65,
+    "noise": 0.65
+  },
+  "n_dev": 18377,
+  "n_test": 5154,
+  "test_accuracy": 0.9973,
+  "test_macro_f1": 0.9978,
+  "test_macro_f1_ci95": [
+    0.9967,
+    0.999
+  ],
+  "test_ece": 0.0016,
+  "per_class_test": {
+    "en": {
+      "precision": 0.9738,
+      "recall": 1.0,
+      "f1": 0.9867,
+      "support": 260
+    },
+    "pt": {
+      "precision": 0.9963,
+      "recall": 1.0,
+      "f1": 0.9982,
+      "support": 270
+    },
+    "es": {
+      "precision": 0.9952,
+      "recall": 0.9952,
+      "f1": 0.9952,
+      "support": 210
+    },
+    "fr": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 210
+    },
+    "de": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 210
+    },
+    "it": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 210
+    },
+    "nl": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 210
+    },
+    "pl": {
+      "precision": 1.0,
+      "recall": 0.9905,
+      "f1": 0.9952,
+      "support": 210
+    },
+    "ru": {
+      "precision": 0.9953,
+      "recall": 1.0,
+      "f1": 0.9976,
+      "support": 210
+    },
+    "uk": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 150
+    },
+    "tr": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 210
+    },
+    "ar": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 210
+    },
+    "hi": {
+      "precision": 1.0,
+      "recall": 0.9905,
+      "f1": 0.9952,
+      "support": 210
+    },
+    "zh": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 240
+    },
+    "ja": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 210
+    },
+    "ko": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 150
+    },
+    "vi": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 210
+    },
+    "other_lang": {
+      "precision": 0.9947,
+      "recall": 0.9965,
+      "f1": 0.9956,
+      "support": 570
+    },
+    "code": {
+      "precision": 1.0,
+      "recall": 0.9909,
+      "f1": 0.9954,
+      "support": 769
+    },
+    "noise": {
+      "precision": 0.9956,
+      "recall": 1.0,
+      "f1": 0.9978,
+      "support": 225
+    }
+  },
+  "domain_slices_test": {
+    "commitpackft_c": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_c_short": {
+      "n": 18,
+      "accuracy": 1.0
+    },
+    "commitpackft_css": {
+      "n": 40,
+      "accuracy": 1.0
+    },
+    "commitpackft_go": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_go_short": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_html": {
+      "n": 40,
+      "accuracy": 0.925
+    },
+    "commitpackft_ini": {
+      "n": 37,
+      "accuracy": 1.0
+    },
+    "commitpackft_java": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_java_short": {
+      "n": 17,
+      "accuracy": 1.0
+    },
+    "commitpackft_javascript": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_javascript_short": {
+      "n": 26,
+      "accuracy": 1.0
+    },
+    "commitpackft_json": {
+      "n": 37,
+      "accuracy": 1.0
+    },
+    "commitpackft_markdown": {
+      "n": 50,
+      "accuracy": 1.0
+    },
+    "commitpackft_python": {
+      "n": 30,
+      "accuracy": 0.9667
+    },
+    "commitpackft_python_short": {
+      "n": 28,
+      "accuracy": 1.0
+    },
+    "commitpackft_rust": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_rust_short": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_shell": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_shell_short": {
+      "n": 29,
+      "accuracy": 1.0
+    },
+    "commitpackft_sql": {
+      "n": 30,
+      "accuracy": 0.9333
+    },
+    "commitpackft_sql_short": {
+      "n": 27,
+      "accuracy": 1.0
+    },
+    "commitpackft_toml": {
+      "n": 37,
+      "accuracy": 1.0
+    },
+    "commitpackft_typescript": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "commitpackft_typescript_short": {
+      "n": 26,
+      "accuracy": 1.0
+    },
+    "commitpackft_xml": {
+      "n": 40,
+      "accuracy": 1.0
+    },
+    "commitpackft_yaml": {
+      "n": 37,
+      "accuracy": 0.973
+    },
+    "fleurs": {
+      "n": 1020,
+      "accuracy": 1.0
+    },
+    "papluca": {
+      "n": 900,
+      "accuracy": 0.9944
+    },
+    "sib200": {
+      "n": 1530,
+      "accuracy": 1.0
+    },
+    "sib200_hant": {
+      "n": 30,
+      "accuracy": 1.0
+    },
+    "synth_logs": {
+      "n": 75,
+      "accuracy": 1.0
+    },
+    "synth_noise": {
+      "n": 75,
+      "accuracy": 1.0
+    },
+    "synth_tabular": {
+      "n": 75,
+      "accuracy": 1.0
+    },
+    "ud_pt_bosque_cp": {
+      "n": 60,
+      "accuracy": 1.0
+    },
+    "unseen_fl_bg_bg": {
+      "n": 25,
+      "accuracy": 1.0
+    },
+    "unseen_fl_ca_es": {
+      "n": 25,
+      "accuracy": 1.0
+    },
+    "unseen_fl_da_dk": {
+      "n": 25,
+      "accuracy": 1.0
+    },
+    "unseen_fl_hr_hr": {
+      "n": 25,
+      "accuracy": 1.0
+    },
+    "unseen_fl_hu_hu": {
+      "n": 25,
+      "accuracy": 1.0
+    },
+    "unseen_fl_nb_no": {
+      "n": 25,
+      "accuracy": 1.0
+    },
+    "unseen_fl_ro_ro": {
+      "n": 25,
+      "accuracy": 1.0
+    },
+    "unseen_fl_sk_sk": {
+      "n": 25,
+      "accuracy": 1.0
+    },
+    "unseen_pap_bg": {
+      "n": 50,
+      "accuracy": 0.98
+    },
+    "unseen_sib_bul_Cyrl": {
+      "n": 40,
+      "accuracy": 1.0
+    },
+    "unseen_sib_cat_Latn": {
+      "n": 40,
+      "accuracy": 0.975
+    },
+    "unseen_sib_dan_Latn": {
+      "n": 40,
+      "accuracy": 1.0
+    },
+    "unseen_sib_hrv_Latn": {
+      "n": 40,
+      "accuracy": 1.0
+    },
+    "unseen_sib_hun_Latn": {
+      "n": 40,
+      "accuracy": 1.0
+    },
+    "unseen_sib_nob_Latn": {
+      "n": 40,
+      "accuracy": 1.0
+    },
+    "unseen_sib_ron_Latn": {
+      "n": 40,
+      "accuracy": 1.0
+    },
+    "unseen_sib_slk_Latn": {
+      "n": 40,
+      "accuracy": 1.0
+    }
+  },
+  "short_crop_acc": 0.9519,
+  "short_crop_macro_f1": 0.9591,
+  "adversarial_prefix_acc": 0.9963,
+  "adversarial_prefix_macro_f1": 0.9969,
+  "test_en_pr_auc": 0.9994,
+  "unseen_other_lang_n": 570,
+  "unseen_other_lang_acc": 0.9965
+}

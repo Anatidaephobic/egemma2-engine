@@ -1,0 +1,81 @@
+{
+  "model": "google/embeddinggemma-2::audio_tower_stats_linear_probe",
+  "feature_dim": 3072,
+  "pooling": "concat(mean, std_unbiased_false_eps1e-6)",
+  "classes": [
+    "en_speech",
+    "other_speech",
+    "non_speech"
+  ],
+  "selected_C": 0.1,
+  "cv_selection": "5-fold StratifiedKFold OOF logloss on train+val (n=3821)",
+  "temperature": 0.85298,
+  "en_threshold": 0.75,
+  "n_dev": 3821,
+  "n_train": 3081,
+  "n_val": 740,
+  "n_test": 912,
+  "test_accuracy": 0.9967,
+  "test_macro_f1": 0.9972,
+  "test_macro_f1_ci95": [
+    0.9935,
+    1.0
+  ],
+  "test_en_pr_auc": 0.9938,
+  "test_en_pr_auc_ci95": [
+    0.9841,
+    1.0
+  ],
+  "test_en_roc_auc": 0.998,
+  "test_ece": 0.003,
+  "test_gated_en_precision": 0.99,
+  "test_gated_en_precision_ci95": [
+    0.977,
+    1.0
+  ],
+  "test_gated_en_recall": 1.0,
+  "confusion_matrix": [
+    [
+      296,
+      0,
+      0
+    ],
+    [
+      3,
+      435,
+      0
+    ],
+    [
+      0,
+      0,
+      178
+    ]
+  ],
+  "slices": {
+    "FLEURS wideband (speaker-disjoint)": {
+      "n": 571,
+      "accuracy": 1.0,
+      "false_en_rate_at_tau": 0.0
+    },
+    "MINDS-14 8kHz spontaneous phone": {
+      "n": 163,
+      "accuracy": 0.9816,
+      "false_en_rate_at_tau": 0.0411
+    },
+    "Portuguese + Spanish false-pos check": {
+      "n": 134,
+      "accuracy": 0.9925,
+      "false_en_rate_at_tau": 0.0075
+    },
+    "ESC-50 + Synth non-speech (fold 5)": {
+      "n": 178,
+      "accuracy": 1.0,
+      "false_en_rate_at_tau": 0.0
+    },
+    "Short 2.5s crops (test slice)": {
+      "n": 900,
+      "accuracy": 0.86,
+      "macro_f1": 0.8556
+    }
+  }
+}
