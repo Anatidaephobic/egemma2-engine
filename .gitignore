@@ -20,3 +20,4 @@ dist/
 *.sqlite3
 *.npy
 *.tmp
+.pi/

@@ -2,13 +2,15 @@
 
 An ultralight, local-first **multimodal embeddings engine** for Apple Silicon (macOS) powered by **Google EmbeddingGemma 2** and **Apple MLX**.
 
-Maps **text, code, images, audio, video, and interleaved combinations** into one shared 768-dimensional vector space—with **zero PyTorch**, **selective modality loading**, **Matryoshka dimension truncation**, a **single-file SQLite vector store**, and an **on-demand OpenAI-compatible HTTP server** with automatic idle memory unloading.
+Maps **text, code, images, audio, video, and interleaved combinations** into one shared 768-dimensional vector space—with **zero PyTorch**, **selective modality loading**, and **Matryoshka dimension truncation**.
+
+**v0.2.0** adds chunk-level SQLite indexing, hybrid keyword and vector search, time-bounded background indexing on macOS, and a read-only stdio MCP server. The v0.1 single-vector index and on-demand OpenAI-compatible HTTP server are still available.
 
 ## Why This Stack for Apple M1 (8 GB RAM)
 
 - **Native Apple Metal (MLX):** Uses `mlx` + `mlx-vlm` (zero `torch`, `torchvision`, or `torchaudio`).
 - **8-bit Quantized Default (`mlx-community/embeddinggemma-2-8bit`):** 1.23 GB full checkpoint with **>= 0.9998 cosine similarity vs FP32** across text, image, audio, video, and interleaved inputs.
-- **Selective Tower Loading:** Automatically drops unused weights before allocating unified RAM:
+- **Selective Tower Loading:** Drops unused weights before loading another profile. These are approximate 8-bit loaded-model footprints, not inference peaks:
   - `text_probe_only` (early-exit Layer-2 text classifier only, layers 0–2): ~158 MB RAM
   - `text` (full text & code backbone): ~280 MB RAM
   - `vision` (text + images + video): ~620 MB RAM
@@ -23,7 +25,7 @@ Maps **text, code, images, audio, video, and interleaved combinations** into one
 
 ## Quick Start
 
-`egemma2` is installed globally as a `uv` tool (and runnable via `uv run egemma2` inside this repo).
+From this repo, run `uv run egemma2` or install an editable global CLI with `uv tool install --editable .`. The examples below assume `egemma2` is on your `PATH`.
 
 ### 1. Check Backend & Cache
 
@@ -66,18 +68,64 @@ egemma2 similarity \
 ### 4. Local Multimodal Index & Cross-Modal Search (SQLite)
 
 ```bash
-# Recursively index mixed folders (text, code, images, audio, video)
-# Uses SHA-256 content hashes so re-runs skip unchanged files
-egemma2 index ~/Documents/notes ~/Pictures/refs --db ~/.local/share/egemma2/index.db --dim 256
+# Build the v0.2 chunk index (directory roots; default index_v2.db and 256d float16)
+egemma2 index --deep ~/Documents/notes ~/Pictures/refs
+egemma2 index --deep --scope code ~/Projects/example
 
-# Search across ALL modalities with text, image, audio, or video (with optional probe filters)
-egemma2 search "sunset over mountains" --db ~/.local/share/egemma2/index.db
-egemma2 search "quarterly revenue" --lang en --confident-only --exclude-noise
-egemma2 search --image reference.jpg --modality image,video
-egemma2 search "binary search implementation" --task CodeRetrieval --modality code --role source_code
+# Use the v0.2 index for hybrid, media-only, and scoped code search
+egemma2 search --v2 "quarterly revenue" --format pdf,md --lang en --confident-only
+egemma2 search --v2 --image reference.jpg --bucket image,video --min-z 0
+egemma2 search --v2 --scope code "binary search implementation" --task CodeRetrieval
+
+# Add inherited folder context; use `context list` and `context rm` to manage it
+egemma2 context add ~/Documents/notes "Personal research notes"
+
+# Legacy one-vector-per-file indexing remains the default without --deep
+egemma2 index ~/Documents/notes --dim 256
+egemma2 search "quarterly revenue" --db ~/.local/share/egemma2/index.db
 ```
 
-### 5. On-Demand Local HTTP Server (OpenAI-Compatible + Multimodal)
+The default database paths are `~/.local/share/egemma2/index_v2.db` for `index --deep`, `watch`, `context`, and `mcp`, and `~/.local/share/egemma2/index.db` for plain `index`. Without `--db`, `search` prefers the v0.2 index when present, otherwise falls back to v0.1 unless v0.2 is required. `--deep` does not overwrite or convert a v0.1 index; re-index the source directories into a separate database. Pass `--db` to use a custom index consistently across commands.
+
+### 5. Time-Bounded Background Indexing (macOS)
+
+```bash
+# Preview discovery without modifying the configured index or watch state
+egemma2 watch ~/Documents/notes --dry-run --json
+# Run one resumable slice, then exit
+egemma2 watch ~/Documents/notes --max-minutes 10
+# Preview the native helper and LaunchAgent setup without changing the host
+egemma2 watch ~/Documents/notes --setup --dry-run --json
+```
+
+With no paths, `egemma2 watch` scans `~/Documents`, not `/`. On local APFS, Watch saves its place **inside** a large directory and feeds newly discovered files to the index in small batches. You can search opening chunks before discovery finishes. Point later slices at the same roots, `--db`, and `--state-dir` to resume. Keep the database and state outside the scanned roots when possible so their own writes don’t invalidate a directory checkpoint. An interrupted crawl, denied directory, or disconnected volume is not treated as a deletion.
+
+`--dry-run` previews filesystem eligibility with the same time limit, in a throwaway database. It does not open the configured index or extraction journal, load the model, or save a checkpoint for a real run. Watch’s JSON separates roots complete, partial, or skipped (`roots_complete`, `roots_partial`, `roots_skipped`) from queued work, skip reasons, discovery time, and embedded chunk counts. A timed-out run with no embeddings is not necessarily done finding files. Unsupported filesystems are reported as partial in a timed run; an explicitly uncapped run can use a slower filesystem walk.
+
+Watch indexes the opening chunks first and backfills the rest as time and system conditions allow. If other work is using most of the Mac’s CPU capacity, Watch pauses indexing and checks again within the same time limit. If the Mac stays busy, Watch reports that the slice was deferred; a later run can resume any saved progress. Watch stops on battery by default (`--on-battery` opts in), in Low Power Mode, or under serious/critical thermal pressure.
+
+For scheduled runs and native OCR/rendering, `watch --setup --json` builds `~/Applications/Egemma2Helper.app` with `/usr/bin/swiftc` and prints the setup plan. It does **not** create a signing identity, grant Full Disk Access, or install/start a job. Follow the printed instructions to sign with a local identity, grant access, preflight the requested roots, and install the LaunchAgent only if you want scheduled runs.
+
+**Rollout status:** The [on-AC M1 checkpoint](docs/DESIGN_V02.md#44-delivery-plan-resumable-whole-disk-discovery-proposed) passed using the installed helper, actual MLX, and two temporary roots. The first CLI hit took 5.15 s while one root was still incomplete. Watch resumed the same scan without re-embedding the committed shares, kept the renamed file’s chunk, and removed one confirmed deletion. This was a small fixture, not a whole-disk benchmark. Wider coverage still needs review; whole-disk defaults and optional reference indexing are **not enabled**. Known secrets, caches, packages, data-less placeholders, and protected folders are skips, not low-priority work. Watch composes Markdown images only from the document’s own directory and renders HTML from an isolated copy without local sibling assets.
+
+### 6. Read-Only MCP Server (stdio)
+
+After building a v0.2 index, configure an MCP client to launch `egemma2 mcp` over stdio. Example for a client using `mcpServers` (use absolute paths, especially for GUI clients):
+
+```json
+{
+  "mcpServers": {
+    "egemma2": {
+      "command": "/Users/you/.local/bin/egemma2",
+      "args": ["mcp", "--db", "/Users/you/.local/share/egemma2/index_v2.db"]
+    }
+  }
+}
+```
+
+The client can call `search(query, modalities, scope, top_k, group_by_file)` and then `get_context(path, chunk_index, window)` for neighboring indexed chunks and inherited folder context. MCP does not start an HTTP listener or expose indexing or context-editing tools.
+
+### 7. On-Demand Local HTTP Server (OpenAI-Compatible + Multimodal)
 
 ```bash
 # Lazy-loads on first request (~70 MB idle) and auto-unloads after 5 min of inactivity
@@ -151,6 +199,24 @@ combo = engine.embed_items([
 engine.unload()
 ```
 
+For a populated v0.2 index, match its model and dimension when embedding a search query:
+
+```python
+from egemma2 import EmbeddingEngine, StoreV2, search_v2
+
+with StoreV2() as store:
+    meta = store.get_meta()
+    query = "quarterly revenue"
+    engine = EmbeddingEngine(model_id=meta["model_id"])
+    try:
+        vector = engine.embed_texts([query], task="SearchQuery", dim=int(meta["dim"]))[0]
+        hits = search_v2(store, query_text=query, query_embedding=vector)
+    finally:
+        engine.unload()
+```
+
+`search_v2` also accepts text alone for lexical search. The top-level SDK exposes `chunk_text` / `TextChunk` for standalone chunking and `WatchConfig` / `run_watch_slice` / `WatchStats` for programmatic indexing. `VectorStore` and `SearchHit` remain the legacy API; `StoreV2` and `HybridSearchHit` are separate.
+
 ## Model Variants
 
 Switch models via `--model <alias-or-repo>` or `export EGEMMA2_MODEL=...`:
@@ -163,36 +229,31 @@ Switch models via `--model <alias-or-repo>` or `export EGEMMA2_MODEL=...`:
 | `mxfp8` | `mlx-community/embeddinggemma-2-mxfp8` | ~1.23 GB | Microscaling FP8 quantization |
 | `google` | `google/embeddinggemma-2` | ~1.48 GB | Official Google DeepMind BF16 checkpoint |
 
-## Roadmap
+## What's in v0.2
 
-See [docs/DESIGN_V02.md](docs/DESIGN_V02.md) for the full v0.2 design specification, verified formulas, and macOS guardrails.
+- **Deep indexing:** Structure-first splits for text, code, JSON/JSONL, and logs; deterministic FastCDC for oversized blocks; deduplicated vectors; and FTS5-only indexing for text that fails the prose gate. Standalone images stay pure visual vectors, while Markdown diagrams and visual documents can produce interleaved chunks. The macOS helper adds screenshot OCR, PDF extraction/rendering, and network-blocked WebKit snapshots.
+- **Hybrid search:** Per-bucket semantic calibration, FTS5 term coverage, directory context, and media-only search. The normalized SQLite index scans `float16` vectors exactly through 500,000 unique vectors, then uses a packed 1-bit shortlist with separate calibration sampling above that threshold.
+- **Watch:** Separate text, vision, and audio phases, plus opening-chunk indexing and resumable backfill. Watch skips dataless cloud placeholders, tracks file moves by inode, and quarantines stalled extractors. Phase separation limits resident weights, but inference needs additional memory: the serial M1 fixture measured a peak of about 1,071 MiB of MLX allocations across a watch slice, versus at most 857 MiB of active MLX allocations immediately after each load.
 
-### 1. Deep Chunking & Role-Aware Ingestion
-- **Two-Tier Structure → FastCDC Chunking (`egemma2 index --deep`):** Format-aware structural splits first (Markdown headings, top-level `def`/`class` blocks, JSONL records, deduplicated log stack traces), with deterministic SplitMix64 FastCDC Gear-hash subdivision (`900–4000` chars) only on oversized blocks and section breadcrumbs baked into `chunk_key`—paired with 30 s silence-gated (`-50 dBFS`) audio windows and three-phase execution (`text` → `vision` → `audio`, peak model RAM ≤ 857 MB).
-- **Audio probe training & evals:** [v3 release evaluation](docs/evals/PROBE_V3_RELEASE_EVAL.md) · [v3 OOD evaluation](docs/evals/PROBE_V3_OOD_EVAL.md) · [v3 training report](docs/audio_lid_report_v3.json) · [v3 Colab trainer](scripts/colab_train_audio_probe_v3.py) · [Hugging Face (`Zenbu/embeddinggemma-2-audio-lid-probe`)](https://huggingface.co/Zenbu/embeddinggemma-2-audio-lid-probe) (plus legacy [v2 design recipe](docs/AUDIO_PROBE_V2_PLAN.md)). The v2/v3 runtime pools overlapping 125-frame windows on clips longer than 150 valid tower frames; shorter clips use one window.
-- **Text probe training & evals:** [v1 release evaluation](docs/evals/TEXT_PROBE_V1_RELEASE_EVAL.md) · [v1 OOD evaluation](docs/evals/TEXT_PROBE_V1_OOD_EVAL.md) · [LID report](docs/text_lid_report_v1.json) · [role report](docs/text_role_report_v1.json) · [trainer](scripts/colab_train_text_probe_v1.py) · [Hugging Face (`Zenbu/embeddinggemma-2-text-lid-probe`)](https://huggingface.co/Zenbu/embeddinggemma-2-text-lid-probe). Pools `64`-token sliding windows (`hop = 32`, single window up to `80` tokens) over `NFC`-normalized body tokens on Layer 2 (`512`-d) with short-text confidence scaling (`BAYESIAN_PRIOR_TOKENS = 6.0`, `MIN_PROSE_TOKENS = 5`).
-- **Two-Pass "First-Share" Indexing:** Index the opening share (first ~25 pages / opening chunk) of every file in Pass 1 so the whole disk becomes searchable within minutes, then backfill deep chunks in later quiet passes (`sets_scale = 0`).
-- **Role-Aware HTML, Logs, JSON & Numeric Exports:** Filter non-semantic artifacts by role/path (`tokenizer.json`, lockfiles, generated schemas, keys/secrets, ML datasets) rather than blanket file size; keep authored HTML templates raw in a separate `code` scope while translating saved webpages/exports into structure-preserving text; collapse repeated boilerplate lines in crash/debug logs; route mostly-numeric data tables and short stubs (`has_words` / `has_prose` gates) to lexical `FTS5` only.
-- **Rich Document Parsers & Shot-Boundary Video:** Native extraction for `.pdf`, `.epub`, `.docx`, `.xlsx`, and `.pptx`; 8×8 average-hash shot-boundary detection (`≤ 4` bits Hamming) for video so static screen recordings aren't redundantly embedded at fixed 1 fps.
+[DESIGN_V02.md](docs/DESIGN_V02.md) covers the algorithms, storage schema, and macOS design.
 
-### 2. Visual Rendering & Interleaved Multimodal Composites
-- **Air-Gapped WebKit Screenshot Embeddings (HTML & Visual PDFs):** Windowless macOS `WKWebView` (`WKWebsiteDataStore.nonPersistent()` + `WKContentRuleList` blocking all `http`/`https`/`ws` traffic, max 2 viewports, zero Chrome/Playwright) for visual HTML dashboards/reports, plus rendered pages for low-text/scanned PDFs.
-- **macOS Vision OCR on Screenshots:** Detect screenshots via `com.apple.metadata:kMDItemIsScreenCapture` xattr and run Apple's Vision OCR into SQLite `FTS5` so exact error codes, invoice numbers, and UI text inside images match lexically.
-- **Disciplined Interleaved Composites + Semantic Directory Vectors:** Keep standalone photos as single pure `<|image|>` vectors—paired with `rel_path`/OCR in `FTS5` and one text-pass `dir_vec` per unique folder for conceptual/multilingual path matching—reserving `<|image|>` composites for true co-authored artifacts: Markdown + inline diagrams, visual HTML/PDF text + viewport screenshot, captioned social media posts, and multi-image folder gists (`composite_vision`, `folder_gist`).
+## Verification
 
-### 3. Whole-Disk Scheduled Background Indexer (macOS)
-- **TCC-Safe `Egemma2Helper.app` + `launchd` (`egemma2 watch`):** Tiny `/usr/bin/swiftc` helper bundle signed with a local Keychain code-signing cert so Full Disk Access sticks across updates without mid-session TCC prompts—running on schedule (`ProcessType: Background`, `LowPriorityBackgroundIO`, `Nice: 19`) and doubling as a zero-PyObjC bridge for Vision OCR, `WKWebView`, IOKit power/HID idle, and thermal state.
-- **Smart Self-Throttling & Unified Memory Ceiling:** Holds on Low Power Mode, `.serious`/`.critical` thermal states, or battery (opt-in override); checks non-self CPU load and HID idle pacing; yields background batches (`0.25 s` bound) during interactive queries; enforces headroom-based `mx.set_memory_limit` + `mx.set_cache_limit` bounds; respects per-run time budgets (`--max-minutes 10`).
-- **macOS Filesystem Guardrails:** Kernel-fast `lstat()` `SF_DATALESS` (`0x40000000`) check so iCloud/OneDrive placeholders never trigger cloud downloads; MPEG-TS `0x47` magic-byte check to distinguish `.ts` video from TypeScript; `(st_dev, st_ino)` move tracking; `CACHEDIR.TAG` detection; extraction quarantine journal (`extracting.json` / `quarantine.json`) so one corrupt file can never wedge future runs.
+The suite currently collects **288 tests**. Run the **279 weight-free tests** without loading the embedding model:
 
-### 4. Search Quality, Scaling & Agent Integration
-- **Hybrid Coverage Fusion & Per-Bucket Calibration:** Per-bucket mean-centered z-score (`text`, `image`, `audio`, `video`, `composite_vision`, `folder_gist`) with shared global std dev (`z_gate = 2.0`), fused with SQLite `FTS5` coverage (`w_m * max(z, 0) + w_w * coverage^1.5 + kind_hint`), explicit media-only & multimodal query dispatch, lookup-query detection for IDs/codes, and strong-hit folding (`< 0.5 * top_score`).
-- **Normalized `vectors(chunk_key)` Storage & Fast `float16` Scan:** Separate `vectors(chunk_key)` from `chunks(file_id, chunk_key)` for true cross-file disk/RAM deduplication; exact blocked `float16` scan up to 500K vectors (measured **6.93 ms / 48.8 MiB** at `100K × 256d` on M1), with reservoir-calibrated 1-bit prefiltering only above 500K.
-- **Separate Scopes, Folder Context & First-Class MCP Server:** Keep `code` in its own scope (`--scope code`), attach tree-level folder descriptions (`egemma2 context add`), expose `search(...)` and `get_context(...)` over MCP alongside the HTTP API, and verify golden-vector parity on runtime upgrades.
+```bash
+uv run pytest -q --ignore=tests/test_engine.py --ignore=tests/test_v02_mlx_e2e.py
+```
+
+Run the **9 tests in the Apple Silicon hardware group** serially, in a fresh process with the watch fixture first so its peak RSS is not contaminated by other inference:
+
+```bash
+uv run pytest tests/test_v02_mlx_e2e.py tests/test_engine.py -q
+```
 
 ## Acknowledgements & Prior Art
 
 - **[Google DeepMind — EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2)** (Apache 2.0) and **[MLX / `mlx-vlm`](https://github.com/Blaizzy/mlx-vlm)** (`mlx-community/embeddinggemma-2-8bit`) for the open multimodal weights and native Apple Silicon Metal runtime.
-- **[DigUp](https://github.com/ARahim3/DigUp)** (MIT, Abdur Rahim) — Pioneering EmbeddingGemma 2 local desktop search whose clean open-source design directly informs our planned v0.2 cross-modality z-score calibration, coverage-based hybrid fusion, `has_words`/`has_prose` gates, `SF_DATALESS` iCloud placeholder guard, `.ts` MPEG-TS disambiguation, 8×8 average-hash video shot detection, `-50 dBFS` audio silence gating, screenshot xattr/OCR handling, and power/thermal throttling policy.
-- **[Omni (`omni-macos`)](https://github.com/hanxiao/omni-macos)** (Apache 2.0, Han Xiao, [`arXiv:2608.05543`](https://arxiv.org/abs/2608.05543)) — Influenced our planned FastCDC content-defined chunking, extraction quarantine journal, headroom-based MLX unified-memory/cache caps, interactive GPU yielding, and 1-bit binary prefilter architecture.
+- **[DigUp](https://github.com/ARahim3/DigUp)** (MIT, Abdur Rahim) — Pioneering EmbeddingGemma 2 local desktop search whose open-source design informed our v0.2 cross-modality z-score calibration, coverage-based hybrid fusion, `has_words`/`has_prose` gates, `SF_DATALESS` iCloud placeholder guard, `.ts` MPEG-TS disambiguation, 8×8 average-hash video shot detection, `-50 dBFS` audio silence gating, screenshot xattr/OCR handling, and power/thermal throttling policy.
+- **[Omni (`omni-macos`)](https://github.com/hanxiao/omni-macos)** (Apache 2.0, Han Xiao, [`arXiv:2608.05543`](https://arxiv.org/abs/2608.05543)) — Influenced our FastCDC content-defined chunking, extraction quarantine journal, headroom-based MLX unified-memory/cache caps, interactive GPU yielding, and 1-bit binary prefilter architecture.
 - **[QMD](https://github.com/tobi/qmd)** (MIT, Tobi Lütke) — Inspired hierarchical folder context tags and agent-first CLI/MCP retrieval ergonomics.
