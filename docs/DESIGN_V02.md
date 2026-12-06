@@ -98,7 +98,7 @@ Therefore, **standalone photos and screenshots are embedded once as pure `<|imag
 | **`composite_vision`** | Media with semantic sidecar captions (e.g., social intake posts) | `"{caption_text} <\|image\|>"` (or keyframe) |
 | **`folder_gist`** | Media/design folders (`README` or $\ge 4$ visual assets) | `"{folder_context} {readme_head} <\|image\|> ..."` (up to 12 thumbnails at `70` soft tokens) |
 
-*(Video + audio + `.srt` subtitles are stored as timestamp-aligned unimodal segments across the `vision`, `audio`, and `text` passes and fused by file/timestamp at query time—keeping peak background model RAM $\le 857\text{ MB}$. Direct `mode="all"` `<|video|> <|audio|>` interleaving remains available on demand in the CLI, Python SDK, and HTTP API.)*
+*(Video + audio + `.srt` subtitles are stored as timestamp-aligned unimodal segments across the `vision`, `audio`, and `text` passes and fused by file/timestamp at query time—keeping resident background model weights $\le 857\text{ MB}$ (inference adds transient working memory: the serial M1 watch fixture peaks at about 1,071 MiB of MLX allocations; see §4.4). Direct `mode="all"` `<|video|> <|audio|>` interleaving remains available on demand in the CLI, Python SDK, and HTTP API.)*
 
 ---
 
@@ -138,7 +138,7 @@ On macOS, `launchd` spawning a bare `uv` `python3` binary lacks terminal TCC inh
 - **Dataset & Cache Auto-Skip:** Skip `CACHEDIR.TAG` (43-byte spec header), `.noindex`, macOS packages/bundles (`isPackage`), `~/Library`, and non-root folders with $\ge 300$ same-modality media files where $\ge 70\%$ have machine-generated stems.
 - **Extraction Quarantine Journal:** Any file extraction running $> 10\text{ s}$ is recorded in `extracting.json` with `(path, mtime, size, session_id)`. Crash/OOM leftovers or per-file timeout stalls (`> 45 s`) move to `quarantine.json` and are skipped until `mtime` or `size` changes.
 
-### 4.4 Delivery plan: resumable whole-disk discovery (proposed)
+### 4.4 Delivery plan: resumable whole-disk discovery
 
 The goal is to find a user's files wherever they keep them, without making OS files compete with their documents in search. **Implemented for the current roots:** timed Watch no longer waits for a full walk. It saves a bounded directory page and queue checkpoint in SQLite, rotates per-root batches, and keeps the existing embedding cursor separate. Weight-free tests cover early CLI/MCP search, restart, policy, and safe reconciliation. The on-AC M1 checkpoint passed on temporary roots. Wider roots and optional reference indexing remain outside the verified scope and are not enabled. No new root-selection flags were added.
 

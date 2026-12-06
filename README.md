@@ -106,7 +106,7 @@ Watch indexes the opening chunks first and backfills the rest as time and system
 
 For scheduled runs and native OCR/rendering, `watch --setup --json` builds `~/Applications/Egemma2Helper.app` with `/usr/bin/swiftc` and prints the setup plan. It does **not** create a signing identity, grant Full Disk Access, or install/start a job. Follow the printed instructions to sign with a local identity, grant access, preflight the requested roots, and install the LaunchAgent only if you want scheduled runs.
 
-**Rollout status:** The [on-AC M1 checkpoint](docs/DESIGN_V02.md#44-delivery-plan-resumable-whole-disk-discovery-proposed) passed using the installed helper, actual MLX, and two temporary roots. The first CLI hit took 5.15 s while one root was still incomplete. Watch resumed the same scan without re-embedding the committed shares, kept the renamed file’s chunk, and removed one confirmed deletion. This was a small fixture, not a whole-disk benchmark. Wider coverage still needs review; whole-disk defaults and optional reference indexing are **not enabled**. Known secrets, caches, packages, data-less placeholders, and protected folders are skips, not low-priority work. Watch composes Markdown images only from the document’s own directory and renders HTML from an isolated copy without local sibling assets.
+**Rollout status:** The [on-AC M1 checkpoint](docs/DESIGN_V02.md#44-delivery-plan-resumable-whole-disk-discovery) passed using the installed helper, actual MLX, and two temporary roots. The first CLI hit took 5.15 s while one root was still incomplete. Watch resumed the same scan without re-embedding the committed shares, kept the renamed file’s chunk, and removed one confirmed deletion. This was a small fixture, not a whole-disk benchmark. Wider coverage still needs review; whole-disk defaults and optional reference indexing are **not enabled**. Known secrets, caches, packages, data-less placeholders, and protected folders are skips, not low-priority work. Watch composes Markdown images only from the document’s own directory and renders HTML from an isolated copy without local sibling assets.
 
 ### 6. Read-Only MCP Server (stdio)
 
@@ -239,13 +239,13 @@ Switch models via `--model <alias-or-repo>` or `export EGEMMA2_MODEL=...`:
 
 ## Verification
 
-The suite currently collects **288 tests**. Run the **279 weight-free tests** without loading the embedding model:
+The suite currently collects **342 tests**. Run the **332 weight-free tests** without loading the embedding model:
 
 ```bash
 uv run pytest -q --ignore=tests/test_engine.py --ignore=tests/test_v02_mlx_e2e.py
 ```
 
-Run the **9 tests in the Apple Silicon hardware group** serially, in a fresh process with the watch fixture first so its peak RSS is not contaminated by other inference:
+Run the **10 tests in the Apple Silicon hardware group** serially, in a fresh process with the watch fixture first so its peak RSS is not contaminated by other inference. The on-AC discovery checkpoint is skipped unless `EGEMMA2_VERIFY_WATCH_CHECKPOINT=1`, so a default run reports 9 passed and 1 skipped:
 
 ```bash
 uv run pytest tests/test_v02_mlx_e2e.py tests/test_engine.py -q

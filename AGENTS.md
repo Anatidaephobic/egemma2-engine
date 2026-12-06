@@ -57,11 +57,11 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
   ```bash
   uv run pytest tests/test_audio_probe_v2.py tests/test_text_probe.py tests/test_store_filters.py -q
   ```
-- **Full weight-free suite** (279 tests):
+- **Full weight-free suite** (332 tests, ~30 s):
   ```bash
   uv run pytest -q --ignore=tests/test_engine.py --ignore=tests/test_v02_mlx_e2e.py
   ```
-- **Apple Silicon hardware group** (9 tests; 288 tests total with the weight-free suite). Run in a fresh process, with the watch fixture first for its process RSS measurement:
+- **Apple Silicon hardware group** (10 tests, ~70 s; 342 tests total with the weight-free suite). The on-AC discovery checkpoint is skipped unless `EGEMMA2_VERIFY_WATCH_CHECKPOINT=1`, so a default run reports 9 passed, 1 skipped. Run in a fresh process, with the watch fixture first for its process RSS measurement:
   ```bash
   uv run pytest tests/test_v02_mlx_e2e.py tests/test_engine.py -q
   ```
