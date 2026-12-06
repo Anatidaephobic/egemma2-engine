@@ -1,0 +1,1463 @@
+"""Three-phase, two-pass macOS watch scheduler and interactive GPU gate (DESIGN_V02.md §4.2-4.3)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import stat
+import threading
+import time
+from collections import Counter, defaultdict
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import asdict, dataclass, field, replace
+from functools import partial
+from importlib.metadata import version
+from itertools import islice, product
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, Callable, Iterator, Optional, Protocol, Sequence
+
+import numpy as np
+
+from . import _watch_cpu, _watch_discovery, _watch_reconcile, chunking_v2, fs_guards, media_v2, ranking_v2
+from ._watch_state import FileStage, QueuedFile, RootScan, WatchState
+from .engine import DEFAULT_MODEL_ID, has_audio_stream
+from .macos_helper import MAX_HTML_RENDER_BYTES, HelperClient
+from .store import (
+    AUDIO_EXTENSIONS,
+    CODE_EXTENSIONS,
+    IMAGE_EXTENSIONS,
+    TEXT_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+)
+from .store_v2 import DEFAULT_DB_V2_PATH, ChunkInput, StoreV2
+
+_TS_EXTENSIONS: frozenset[str] = frozenset({".ts", ".mts", ".m2ts"})
+_OFFICE_EPUB_EXTENSIONS: frozenset[str] = frozenset({".docx", ".pptx", ".xlsx", ".epub"})
+_HTML_EXTENSIONS: frozenset[str] = frozenset({".html", ".htm", ".xhtml"})
+_JSON_EXTENSIONS: frozenset[str] = frozenset({".json", ".jsonl", ".ndjson"})
+_SUBTITLE_EXTENSIONS = frozenset({".srt", ".vtt"})
+_MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown", ".mdx"})
+_PHASES = ("text", "vision", "audio")
+_GOLDEN_TEXT = "EmbeddingGemma golden reference: A quiet river flows beneath the old stone bridge."
+_GIST_DEV = -1  # Negative inodes reserve a separate namespace from OS stat tuples.
+_CPU_RECHECK_SECONDS = 3.0
+_FILES_PER_ROOT = 8
+_LABELS_PER_SLICE = 4
+_GISTS_PER_SLICE = 2
+# Each root gets its own phase batch so a text-heavy peer cannot claim
+# the second root's turn for vision/audio work.
+_ROOTS_PER_ROUND = 1
+_PHASE_RESIDENT_BYTES: dict[str, int] = {
+    "text": 275 * 1024 * 1024,
+    "vision": 595 * 1024 * 1024,
+    "audio": 857 * 1024 * 1024,
+}
+
+
+class InteractiveGPUGate:
+    """Bounded condition gate so background watch micro-batches yield to live HTTP queries."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._in_flight_interactive = 0
+
+    @property
+    def in_flight(self) -> int:
+        with self._cond:
+            return self._in_flight_interactive
+
+    @property
+    def is_busy(self) -> bool:
+        return self.in_flight > 0
+
+    @contextmanager
+    def interactive(self) -> Iterator[None]:
+        """Mark an interactive GPU request as active, waking background waiters on exit."""
+        with self._cond:
+            self._in_flight_interactive += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._in_flight_interactive = max(0, self._in_flight_interactive - 1)
+                self._cond.notify_all()
+
+    def yield_if_busy(self, timeout: float = 0.25) -> bool:
+        """Wait up to `timeout` seconds while interactive work is active; return True if yielded."""
+        wait_cap = max(0.0, float(timeout))
+        with self._cond:
+            if self._in_flight_interactive <= 0:
+                return False
+            deadline = time.monotonic() + wait_cap
+            while self._in_flight_interactive > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                self._cond.wait(timeout=remaining)
+            return True
+
+
+class PhaseEmbedder(Protocol):
+    """Minimal single-phase embedder protocol (never triggers `mode="all"` during watch)."""
+
+    def embed_texts(self, texts: Sequence[str], *, dim: int, task: str = "Document") -> np.ndarray:
+        ...
+
+    def embed_images(
+        self,
+        images: Sequence[Any],
+        *,
+        texts: Optional[Sequence[Optional[str]]] = None,
+        dim: int = 256,
+        max_soft_tokens: Optional[int] = None,
+    ) -> np.ndarray:
+        ...
+
+    def embed_audio(self, waveforms: Sequence[np.ndarray], *, dim: int = 256) -> np.ndarray:
+        ...
+
+    def unload(self) -> None:
+        ...
+
+    def resident_weights_bytes(self, phase: str) -> int:
+        ...
+
+
+class _MLXPhaseEmbedder:
+    """Lazy Apple Silicon MLX embedder enforcing single-tower phase isolation."""
+
+    def __init__(self, model_id: str) -> None:
+        self.model_id = model_id
+        self._engine: Any = None
+        self._active_phase: Optional[str] = None
+
+    def _ensure_phase(self, phase: str) -> Any:
+        if phase not in ("text", "vision", "audio"):
+            raise ValueError(f"Unsupported background watch phase {phase!r}; never use 'all'.")
+        if self._engine is None:
+            from .engine import EmbeddingEngine
+
+            self._engine = EmbeddingEngine(model_id=self.model_id, mode=None, auto_upgrade=False)
+        if self._active_phase != phase:
+            if self._active_phase is not None:
+                self._engine.unload()
+            self._engine.load(phase)
+            self._active_phase = phase
+        return self._engine
+
+    def embed_texts(self, texts: Sequence[str], *, dim: int, task: str = "Document") -> np.ndarray:
+        engine = self._ensure_phase("text")
+        return engine.embed_texts(list(texts), task=task, dim=dim)
+
+    def embed_images(
+        self,
+        images: Sequence[Any],
+        *,
+        texts: Optional[Sequence[Optional[str]]] = None,
+        dim: int = 256,
+        max_soft_tokens: Optional[int] = None,
+    ) -> np.ndarray:
+        engine = self._ensure_phase("vision")
+        from .engine import MultimodalItem
+
+        items = [
+            MultimodalItem(
+                text=texts[i] if texts is not None else None,
+                images=list(img) if isinstance(img, (list, tuple)) else [img],
+            )
+            for i, img in enumerate(images)
+        ]
+        return engine.embed_items(items, dim=dim, max_soft_tokens=max_soft_tokens)
+
+    def embed_audio(self, waveforms: Sequence[np.ndarray], *, dim: int = 256) -> np.ndarray:
+        engine = self._ensure_phase("audio")
+        return engine.embed_audio(list(waveforms), dim=dim)
+
+    @property
+    def last_text_probes(self) -> Sequence[Any]:
+        return self._engine.last_text_probes if self._engine is not None else ()
+
+    @property
+    def last_audio_probes(self) -> Sequence[Any]:
+        return self._engine.last_audio_probes if self._engine is not None else ()
+
+    def parity_versions(self) -> tuple[str, dict[str, str]]:
+        from .audio_probe import DEFAULT_PROBE_PATH
+        from .text_probe import DEFAULT_TEXT_LID_PROBE_PATH, DEFAULT_TEXT_ROLE_PROBE_PATH
+
+        probes = {}
+        for name, path in (
+            ("audio", DEFAULT_PROBE_PATH), ("text", DEFAULT_TEXT_LID_PROBE_PATH),
+            ("text_role", DEFAULT_TEXT_ROLE_PROBE_PATH),
+        ):
+            if path.is_file():
+                with path.open("rb") as source:
+                    probes[name] = hashlib.file_digest(source, "sha256").hexdigest()
+        return version("mlx-vlm"), probes
+
+    def unload(self) -> None:
+        if self._engine is not None and self._engine.is_loaded:
+            self._engine.unload()
+        self._active_phase = None
+
+    def resident_weights_bytes(self, phase: str) -> int:
+        return _PHASE_RESIDENT_BYTES.get(phase, _PHASE_RESIDENT_BYTES["audio"])
+
+
+def _default_apply_mlx_caps(memory_limit_bytes: int, cache_limit_bytes: int) -> None:
+    import mlx.core as mx
+
+    mx.set_memory_limit(memory_limit_bytes)
+    mx.set_cache_limit(cache_limit_bytes)
+
+
+@dataclass(frozen=True)
+class WatchConfig:
+    """Configuration for a bounded `egemma2 watch` indexing slice."""
+
+    roots: tuple[Path, ...]
+    db_path: Path = DEFAULT_DB_V2_PATH
+    state_dir: Path = Path.home() / ".local" / "share" / "egemma2" / "watch_state"
+    scope: str = "personal"
+    model_id: str = DEFAULT_MODEL_ID
+    dim: int = 256
+    max_minutes: float = 10.0  # Zero is uncapped and does not retry CPU holds.
+    allow_on_battery: bool = False
+    first_share_chunks: int = 25
+    extraction_slow_seconds: float = 10.0
+    extraction_timeout_seconds: float = 45.0
+    hid_micro_sleep_seconds: float = 0.05
+    gpu_yield_timeout: float = 0.25
+    headroom_bytes: int = 512 * 1024 * 1024
+    working_floor_bytes: int = 256 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class DiscoveredFile:
+    """Safe, non-dataless file discovered by `scan_and_reconcile`."""
+
+    path: Path
+    rel_path: str
+    dir_id: int
+    dir_path: Path
+    kind: str
+    dev: int
+    ino: int
+    mtime: float
+    size: int
+    needs_embed: bool
+    needs_backfill: bool
+    sidecars: tuple[Path, ...] = ()
+    subtitle_stamp: list[list[Any]] = field(default_factory=list)
+    policy: fs_guards.WatchEligibility | None = field(default=None, repr=False)
+    directory_stamp: list[int] = field(default_factory=list, repr=False)
+
+
+@dataclass(frozen=True)
+class ScanSummary:
+    """Results of filesystem discovery, move reconciliation, and orphan pruning."""
+
+    files: list[DiscoveredFile]
+    files_scanned: int
+    files_moved: int
+    files_deleted: int
+    orphans_pruned: int
+    skipped_dataless: int = 0
+    skipped_datasets: int = 0
+
+
+@dataclass
+class WatchStats:
+    """Execution telemetry and counters from `run_watch_slice`."""
+
+    phase_order: list[str] = field(default_factory=list)
+    files_scanned: int = 0
+    files_moved: int = 0
+    files_deleted: int = 0
+    orphans_pruned: int = 0
+    chunks_embedded_pass1: int = 0
+    chunks_reused_dedup: int = 0
+    chunks_fts_only: int = 0
+    chunks_backfilled_pass2: int = 0
+    dirs_embedded: int = 0
+    files_quarantined: int = 0
+    held: bool = False
+    hold_reason: Optional[str] = None
+    timed_out_slice: bool = False
+    yields_to_interactive: int = 0
+    micro_sleeps: int = 0
+    mlx_caps_applied: list[tuple[str, int, int]] = field(default_factory=list)
+    cpu_wait_seconds: float = 0.0
+    cpu_wait_timed_out: bool = False
+    cpu_busy_fraction: Optional[float] = None  # Last valid sample excluding this process.
+    roots_complete: int = 0
+    roots_partial: int = 0
+    roots_skipped: int = 0
+    discovery_queue_depth: int = 0
+    discovery_skips: dict[str, int] = field(default_factory=dict)
+    discovery_seconds: float = 0.0
+
+
+def _classify_watch_kind(path: Path) -> Optional[str]:
+    ext = path.suffix.lower()
+    if ext in _TS_EXTENSIONS:
+        return "ts"  # Delay magic bytes until the approved file is dequeued.
+    if ext in IMAGE_EXTENSIONS or ext == ".heic":
+        return "image"
+    if ext in AUDIO_EXTENSIONS:
+        return "audio"
+    if ext in VIDEO_EXTENSIONS:
+        return "video"
+    if ext == ".pdf":
+        return "pdf"
+    if ext in _HTML_EXTENSIONS:
+        return "html"
+    if ext in TEXT_EXTENSIONS or ext in _OFFICE_EPUB_EXTENSIONS:
+        return "doc"
+    if ext in CODE_EXTENSIONS or ext in _JSON_EXTENSIONS:
+        return "code"
+    return None
+
+
+def _dir_rel_label(store: StoreV2, root: Path, dir_path: Path) -> str:
+    rel = "." if dir_path == root else dir_path.relative_to(root).as_posix()
+    base = root.name if rel == "." else f"{root.name}/{rel}"
+    contexts = store.get_contexts_for_path(dir_path)
+    if contexts:
+        notes = " | ".join(desc for _, desc in contexts)
+        return f"{base} — {notes}"
+    return base
+
+
+def _hash_key(prefix: str, model_id: str, dim: int, payload: str) -> str:
+    raw = f"{prefix}|{model_id}|d{dim}|{payload}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _discovered_file(
+    store: StoreV2,
+    policy: fs_guards.WatchEligibility,
+    job: QueuedFile,
+    quarantined: Callable[[Path], bool],
+    helper_available: bool,
+    *,
+    move: bool = True,
+) -> tuple[DiscoveredFile | None, int]:
+    path = Path(job.path)
+    reason, st = policy.check(path)
+    if reason is not None or st is None or not stat.S_ISREG(st.st_mode) or quarantined(path):
+        return None, 0
+    directory = path.parent
+    try:
+        if _watch_reconcile.directory_stamp(directory.lstat()) != job.payload["dir_stamp"]:
+            return None, 0  # A newer traversal must vet this directory again.
+    except OSError:
+        return None, 0
+    existing = store.get_file(path)
+    if (existing is not None and existing.scope != policy.scope) or store._conn.execute(
+        "SELECT 1 FROM files WHERE dev=? AND ino=? AND scope<>? LIMIT 1", (st.st_dev, st.st_ino, policy.scope),
+    ).fetchone():
+        return None, 0  # An overlapping default scope must not publish code-only rows.
+    kind = job.payload["kind"]
+    if kind == "ts":
+        try:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                current = os.fstat(fd)
+                if (_watch_reconcile.directory_stamp(current) != job.payload["dir_stamp"]
+                        or getattr(current, "st_flags", 0) & fs_guards.SF_DATALESS):
+                    return None, 0
+                kind = "video" if fs_guards.is_mpeg_ts_at(fd, path.name, st) else "code"
+            finally:
+                os.close(fd)
+        except OSError:
+            return None, 0
+    if kind == "image" and media_v2.is_screenshot(path):
+        kind = "screenshot"
+    rel_path = path.relative_to(policy.root).as_posix()
+    label = _dir_rel_label(store, policy.root, directory)
+    row = store._conn.execute(
+        "SELECT chunk_key, rel_label FROM directories WHERE path=?", (str(directory),),
+    ).fetchone()
+    if row and row[0] and row[1] != label:
+        store._conn.execute("INSERT OR IGNORE INTO watch_orphans(key) VALUES (?)", (row[0],))
+    dir_id = store.upsert_directory(
+        directory, label, scope=policy.scope, chunk_key=row[0] if row and row[1] == label else None,
+    )
+    moved = 0
+    if existing is None and move:
+        moved_id = _watch_reconcile.move_file(store, path, st, dir_id, policy.scope, rel_path)
+        if moved_id is not None:
+            existing = store.get_file(moved_id)
+            moved = 1
+
+    sidecars: list[Path] = []
+    stamps: list[list[Any]] = []
+    if kind == "video":
+        seen = set()
+        for ext in sorted(_SUBTITLE_EXTENSIONS):
+            # An exact same-stem lookup avoids a full directory scan for each video.
+            for chars in product(*(tuple(dict.fromkeys((ch, ch.upper()))) for ch in ext)):
+                sidecar = directory / (path.stem + "".join(chars))
+                skip, info = policy.check(sidecar)
+                if info is None or not stat.S_ISREG(info.st_mode):
+                    continue
+                identity = (info.st_dev, info.st_ino)
+                if identity in seen:
+                    continue
+                seen.add(identity)  # A denied inode stays denied under alternate case spellings.
+                if skip or quarantined(sidecar):
+                    continue
+                sidecars.append(sidecar)
+                stamps.append([sidecar.name, *identity, info.st_mtime_ns, info.st_size])
+    needs_embed = (
+        existing is None
+        or (existing.mtime, existing.size, existing.dev, existing.ino, existing.kind)
+        != (st.st_mtime, st.st_size, st.st_dev, st.st_ino, kind)
+        or existing.info.get("watch_subtitles", []) != stamps
+        or (helper_available and kind in {"html", "screenshot"} and not existing.info.get("watch_helper"))
+    )
+    return DiscoveredFile(
+        path, rel_path, dir_id, directory, kind, st.st_dev, st.st_ino, st.st_mtime, st.st_size,
+        needs_embed, not needs_embed and existing.backfill_complete == 0,
+        tuple(sidecars), stamps, policy=policy, directory_stamp=job.payload["dir_stamp"],
+    ), moved
+
+
+def _review_root(
+    store: StoreV2, state: WatchState, scan: RootScan,
+) -> tuple[int, int]:
+    with state.review_transaction(scan):
+        cursor, deleted, pruned, done = _watch_reconcile.review_files(
+            store, Path(scan.root), scan.scope, state.review_after(scan) or "",
+            lambda p: state.coverage(scan, str(p)),
+        )
+        state.set_review_after(scan, cursor)
+        if done:
+            state.mark_reviewed(scan)
+    return deleted, pruned
+
+
+def _migrate_gist_identities(store: StoreV2) -> None:
+    with store._conn:
+        store._conn.execute(
+            "UPDATE files SET dev = ?, ino = -dir_id WHERE kind = 'folder' AND dev = 0 AND ino = 0",
+            (_GIST_DEV,),
+        )
+
+
+def scan_and_reconcile(
+    store: StoreV2,
+    roots: Sequence[Path | str],
+    *,
+    scope: str = "personal",
+    quarantine: Optional[fs_guards.ExtractionQuarantine] = None,
+    helper_available: bool = False,
+) -> ScanSummary:
+    """Synchronous compatibility adapter. Timed Watch does not materialize this list."""
+    _migrate_gist_identities(store)
+    journal_dir = quarantine._state_dir if quarantine is not None else Path("/dev/null")
+    policies = _watch_discovery.configured_policies(roots, scope, store.db_path, journal_dir)
+    quarantine_check = quarantine.is_quarantined if quarantine is not None else lambda _: False
+    items = []
+    moves = deletes = pruned = 0
+    skips: Counter[str] = Counter()
+    with TemporaryDirectory(prefix="egemma2-discovery-") as scratch, StoreV2(Path(scratch) / "frontier.db") as frontier:
+        state = WatchState(frontier)
+        scans = [state.begin(root, scope) for root in policies]
+        for scan in scans:
+            policy = policies[scan.root]
+            while not state.is_exhausted(scan):
+                batch = _watch_discovery.advance(
+                    state, scan, policy, _classify_watch_kind, expired=lambda: False,
+                    quarantined=quarantine_check, uncapped=True,
+                )
+                skips.update(batch.skips)
+                for job in state.files(scan, 32):
+                    item, moved = _discovered_file(store, policy, job, quarantine_check, helper_available)
+                    moves += moved
+                    if item is not None:
+                        items.append(item)
+                    state.finish(scan, job.sequence)
+        for scan in scans:
+            cursor: str = ""
+            while True:
+                cursor, n, g, done = _watch_reconcile.review_files(
+                    store, Path(scan.root), scope, cursor, lambda p: state.coverage(scan, str(p)),
+                )
+                deletes += n
+                pruned += g
+                if done:
+                    break
+    return ScanSummary(items, len(items), moves, deletes, pruned, skips["dataless"], skips["dataset"])
+
+
+def _finish_discovery_stats(
+    stats: WatchStats, state: WatchState, scans: Sequence[RootScan], skips: Counter[str],
+) -> None:
+    for scan in scans:
+        root_evidence = state.coverage(scan, scan.root)
+        if root_evidence and root_evidence[0] == "excluded":
+            stats.roots_skipped += 1
+        elif state.is_exhausted(scan) and not state.has_unavailable(scan):
+            stats.roots_complete += 1
+    stats.roots_partial = len(scans) - stats.roots_complete - stats.roots_skipped
+    stats.discovery_queue_depth = sum(state.file_count(scan) for scan in scans)
+    stats.discovery_skips = dict(skips)
+
+
+def _slice_budget(config: WatchConfig) -> float:
+    seconds = float(config.max_minutes) * 60.0
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("max_minutes must be finite and non-negative")
+    return seconds
+
+
+def preview_watch(config: WatchConfig, *, clock_fn: Callable[[], float] = time.monotonic) -> WatchStats:
+    """Run only static discovery; no helper, model, or configured DB/journal access."""
+    budget = _slice_budget(config)
+    started = clock_fn()
+    deadline = started + budget if budget else None
+    policies = _watch_discovery.configured_policies(config.roots, config.scope, config.db_path, config.state_dir)
+    stats = WatchStats(roots_partial=len(policies))
+    skips: Counter[str] = Counter()
+
+    def expired() -> bool:
+        stats.timed_out_slice = deadline is not None and clock_fn() >= deadline
+        return stats.timed_out_slice
+
+    with TemporaryDirectory(prefix="egemma2-watch-preview-") as tmp, StoreV2(Path(tmp) / "preview.db") as store:
+        state = WatchState(store)
+        scans = [state.begin(root, config.scope) for root in policies]
+        while not expired():
+            active = [scan for scan in scans if not state.is_exhausted(scan)]
+            if not active:
+                break
+            for scan in active:
+                if expired():
+                    break
+                batch = _watch_discovery.advance(
+                    state, scan, policies[scan.root], _classify_watch_kind,
+                    expired=expired, quarantined=lambda _: False, uncapped=deadline is None,
+                )
+                stats.files_scanned += batch.files
+                skips.update(batch.skips)
+        _finish_discovery_stats(stats, state, scans, skips)
+    stats.discovery_seconds = clock_fn() - started
+    return stats
+
+
+def _default_telemetry() -> dict[str, Any]:
+    return {
+        "low_power": False,
+        "thermal_state": "nominal",
+        "on_battery": False,
+        "num_cores": os.cpu_count() or 8,
+        "hid_idle_seconds": None,
+    }
+
+
+def _extract_file_text(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext == ".docx":
+        return media_v2.extract_docx_text(path)
+    if ext == ".pptx":
+        return "\n\n".join(media_v2.extract_pptx_slides(path))
+    if ext == ".xlsx":
+        return "\n\n".join(
+            f"# {name}\n{body}" for name, body in media_v2.extract_xlsx_sheets(path) if body
+        )
+    if ext == ".epub":
+        return "\n\n".join(
+            f"# {title}\n{body}" for title, body in media_v2.extract_epub_chapters(path) if body
+        )
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _file_sha256_local(path: Path) -> str:
+    if fs_guards.is_dataless(path):
+        raise OSError(f"Refusing to hash dataless file: {path}")
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+_VISUAL_HTML = re.compile(r"<(?:img|picture|svg|canvas|video|object|table)\b", re.IGNORECASE)
+_HTML_NONCONTENT = re.compile(r"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def _rendered_image(path: Path, scratch: Path) -> tuple[Path, str]:
+    image = path.resolve(strict=True)
+    if not image.is_relative_to(scratch.resolve()):
+        raise ValueError(f"Helper rendered outside its temporary directory: {path}")
+    return image, _file_sha256_local(image)
+
+
+def _iter_audio_windows(blocks: Iterator[np.ndarray]) -> Iterator[Optional[media_v2.AudioWindow]]:
+    """Bound streaming decode to one 30 s window, 5 s overlap and one lookahead block."""
+    sr = 16000
+    window, hop = 30 * sr, 25 * sr
+    offset = 0
+    carry = np.empty(0, dtype=np.float32)
+    while True:
+        parts = [carry]
+        length = len(carry)
+        # Look past an exact window boundary to distinguish EOF from a full hop.
+        while length <= window:
+            block = next(blocks, None)
+            if block is None:
+                break
+            parts.append(block)
+            length += len(block)
+        if length == 0 or (offset and length < 2 * sr):
+            return
+        samples = np.concatenate(parts)
+        active = media_v2.slice_audio_windows(samples[:window])
+        if active:
+            start = offset / sr
+            yield replace(active[0], loc_start=start, loc_end=start + active[0].loc_end)
+        else:
+            yield None  # Give the scheduler a checkpoint even for long silent files.
+        if length <= window:
+            return
+        carry = samples[hop:].copy()
+        offset += hop
+
+
+@dataclass
+class _FileProgress:
+    item: DiscoveredFile
+    phases: tuple[str, ...]
+    # Per-phase next source index; -1 marks a completed phase. PDF indices are page-based.
+    cursor: dict[str, int]
+    reset: bool
+
+
+class _ExtractionFailed(Exception):
+    pass
+
+
+class _SlicePaused(Exception):
+    pass
+
+
+def run_watch_slice(
+    config: WatchConfig,
+    *,
+    embedder: Optional[PhaseEmbedder] = None,
+    gpu_gate: Optional[InteractiveGPUGate] = None,
+    helper_client: Optional[HelperClient] = None,
+    telemetry_fn: Optional[Callable[[], dict[str, Any]]] = None,
+    apply_mlx_caps_fn: Optional[Callable[[int, int], None]] = None,
+    text_extractor: Optional[Callable[[Path], str]] = None,
+    audio_decoder: Optional[Callable[[Path], np.ndarray]] = None,
+    clock_fn: Optional[Callable[[], float]] = None,
+    sleep_fn: Optional[Callable[[float], None]] = None,
+    on_cpu_wait: Optional[Callable[[], None]] = None,
+) -> WatchStats:
+    """Run a resumable watch slice, notifying once per CPU wait via `on_cpu_wait`.
+
+    A supplied `telemetry_fn` replaces native measurements; its optional
+    `non_self_cpu_load` is a CPU utilization fraction, not a load average.
+    """
+    clock = clock_fn or time.monotonic
+    sleeper = sleep_fn or time.sleep
+    caps_applier = apply_mlx_caps_fn or _default_apply_mlx_caps
+    extract_text = text_extractor or _extract_file_text
+    gate = gpu_gate or InteractiveGPUGate()
+    active_embedder = embedder or _MLXPhaseEmbedder(config.model_id)
+
+    budget_sec = _slice_budget(config)
+    deadline = clock() + budget_sec if budget_sec else None
+    phase_deadline: float | None = None
+    cpu_sampler = _watch_cpu.CpuBusySampler(clock=clock, sleep=sleeper) if telemetry_fn is None else None
+    head_limit = max(1, config.first_share_chunks)
+    policies = _watch_discovery.configured_policies(config.roots, config.scope, config.db_path, config.state_dir)
+    stats = WatchStats(roots_partial=len(policies))
+    failed: set[Path] = set()
+    approved: dict[Path, DiscoveredFile] = {}
+    hashes: dict[Path, str] = {}
+    # On an edit, the opening share replaces old occurrences before the tail runs.
+    # Keep their probe results for the tail even when the old vector is now orphaned.
+    replaced_probes: dict[Path, dict[str, Any]] = {}
+
+    def _poll_throttle() -> tuple[dict[str, Any], fs_guards.ThrottleDecision]:
+        reading = dict(get_telemetry())
+        cores = int(reading.get("num_cores") or os.cpu_count() or 8)
+        inputs: dict[str, Any] = dict(
+            low_power=bool(reading.get("low_power", False)),
+            thermal_state=reading.get("thermal_state", "nominal"),
+            on_battery=bool(reading.get("on_battery", False)),
+            allow_on_battery=config.allow_on_battery,
+            num_cores=cores,
+            hid_idle_seconds=reading.get("hid_idle_seconds"),
+        )
+        if cpu_sampler is not None:
+            # Ignore the installed helper's legacy getloadavg value, even when it is below 1.
+            reading["non_self_cpu_load"] = None
+            safety = fs_guards.evaluate_throttle(**inputs)
+            if safety.hold:
+                return reading, safety  # Do not wait to prime a CPU sample on a hard stop.
+            reading["non_self_cpu_load"] = cpu_sampler.sample(cores, deadline=deadline)
+        fraction = reading.get("non_self_cpu_load")
+        if fraction is not None and 0.0 <= fraction <= 1.0:
+            stats.cpu_busy_fraction = float(fraction)
+        return reading, fs_guards.evaluate_throttle(**inputs, non_self_cpu_load=fraction)
+
+    def _deadline_reached(*, waiting_for_cpu: bool = False) -> bool:
+        if deadline is None or clock() < deadline:
+            return False
+        stats.timed_out_slice = True
+        stats.cpu_wait_timed_out = waiting_for_cpu
+        return True
+
+    def _ready(*, wait_for_cpu: bool = True) -> bool:
+        """Check readiness, optionally waiting when all in-flight work has been saved."""
+        if stats.held or stats.timed_out_slice or _deadline_reached():
+            return False
+        reading, decision = _poll_throttle()
+        if decision.cpu_only_hold and deadline is not None:
+            if not wait_for_cpu:
+                return False  # Close extraction and save the cursor before polling again.
+            wait_started = clock()
+            active_embedder.unload()
+            try:
+                if on_cpu_wait is not None:
+                    on_cpu_wait()
+                while decision.cpu_only_hold:
+                    remaining = deadline - clock()
+                    if remaining > 0:
+                        sleeper(min(_CPU_RECHECK_SECONDS, remaining))
+                    if _deadline_reached(waiting_for_cpu=True):
+                        return False
+                    reading, decision = _poll_throttle()
+            finally:
+                stats.cpu_wait_seconds += clock() - wait_started
+        if decision.hold:
+            stats.held = True
+            stats.hold_reason = (
+                f"thermal={reading.get('thermal_state')},low_power={reading.get('low_power')},"
+                f"on_battery={reading.get('on_battery')},cpu_busy_fraction={reading.get('non_self_cpu_load')}"
+            )
+            return False
+        if decision.micro_sleep and config.hid_micro_sleep_seconds > 0.0:
+            if _deadline_reached():
+                return False
+            stats.micro_sleeps += 1
+            sleeper(config.hid_micro_sleep_seconds)
+        return not _deadline_reached()
+
+    def _phase_expired() -> bool:
+        return phase_deadline is not None and clock() >= phase_deadline
+
+    def _yield_gpu() -> None:
+        if gate.yield_if_busy(config.gpu_yield_timeout):
+            stats.yields_to_interactive += 1
+
+    def _apply_caps(phase: str) -> None:
+        resident = active_embedder.resident_weights_bytes(phase)
+        mem_lim, cache_lim = fs_guards.compute_mlx_memory_caps(
+            resident, config.working_floor_bytes, config.headroom_bytes,
+        )
+        caps_applier(mem_lim, cache_lim)
+        stats.mlx_caps_applied.append((phase, mem_lim, cache_lim))
+
+    def _extract(path: Path, fn: Callable[..., Any], *args: Any) -> Any:
+        """Journal native or decoder work; don't quarantine model or store failures."""
+        started = False
+        try:
+            item = approved.get(path)
+            if item is None or not _eligible_now(item, path):
+                raise OSError(f"Not an eligible local regular file: {path}")
+            quarantine.mark_started(path)
+            started = True
+            start = clock()
+            value = fn(path, *args)
+            if clock() - start > config.extraction_timeout_seconds:
+                raise TimeoutError(f"Extraction exceeded {config.extraction_timeout_seconds}s")
+            return value
+        except StopIteration:
+            raise
+        except Exception as exc:
+            if started:
+                quarantine.quarantine_file(path)
+                stats.files_quarantined += 1
+            raise _ExtractionFailed from exc
+        finally:
+            if started:
+                quarantine.mark_finished(path)
+
+    def _eligible_now(item: DiscoveredFile, path: Path) -> bool:
+        if item.policy is None or path.parent != item.dir_path:
+            return False
+        reason, st = item.policy.check(path)
+        if reason or st is None or not stat.S_ISREG(st.st_mode):
+            return False
+        try:
+            if _watch_reconcile.directory_stamp(item.dir_path.lstat()) != item.directory_stamp:
+                return False
+        except OSError:
+            return False
+        if path == item.path:
+            return (st.st_dev, st.st_ino, st.st_mtime, st.st_size) == (item.dev, item.ino, item.mtime, item.size)
+        return not quarantine.is_quarantined(path)
+
+    def _markdown_units(item: DiscoveredFile, text: str) -> list[media_v2.CompositeUnit]:
+        return media_v2.extract_markdown_composites(
+            text, item.path, root_dir=item.dir_path, image_eligible=lambda path: _eligible_now(item, path),
+        )
+
+    def _sha(path: Path) -> str:
+        if path not in hashes:
+            hashes[path] = _extract(path, _file_sha256_local)
+        return hashes[path]
+
+    # A cache only for this file/phase (in-flight chunks aren't yet in SQLite).
+    probe_cache: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _embed(
+        chunk: ChunkInput, forward: Callable[[], np.ndarray], *, probe: Optional[str] = None,
+        path: Optional[Path] = None,
+    ) -> ChunkInput:
+        key = chunk.chunk_key
+        if key is None:
+            stats.chunks_fts_only += 1
+            return chunk
+        metadata = chunk.metadata
+        if store.has_vector(key):
+            stats.chunks_reused_dedup += 1
+            if probe:
+                cached = probe_cache.get((key, probe))
+                if cached is None and path is not None:
+                    cached = replaced_probes.get(path, {}).get(key, {}).get(probe)
+                if cached is None:
+                    row = store._conn.execute(
+                        """SELECT json_extract(metadata_json, ?) FROM chunks
+                           WHERE chunk_key = ? AND json_type(metadata_json, ?) = 'object' LIMIT 1""",
+                        (f"$.{probe}", key, f"$.{probe}"),
+                    ).fetchone()
+                    cached = json.loads(row[0]) if row else None
+                if cached is not None:
+                    metadata = {**metadata, probe: cached}
+        else:
+            _yield_gpu()
+            vec = forward()
+            if probe and (results := getattr(active_embedder, f"last_{probe}s", ())):
+                if results[0] is not None:
+                    value = results[0].to_dict()
+                    metadata = {**metadata, probe: value}
+                    probe_cache[key, probe] = value
+            store.upsert_vector(key, np.asarray(vec, dtype=np.float32).reshape(config.dim), dtype="float16")
+            if chunk.sets_scale:
+                stats.chunks_embedded_pass1 += 1
+            else:
+                stats.chunks_backfilled_pass2 += 1
+        return replace(chunk, metadata=metadata)
+
+    def _text_input(
+        item: DiscoveredFile, chunk: chunking_v2.TextChunk, sets_scale: int,
+        *, start: Optional[float] = None, end: Optional[float] = None,
+    ) -> ChunkInput:
+        return _embed(
+            ChunkInput(
+                0, chunk.chunk_key if ranking_v2.has_prose(chunk.body) else None, "text",
+                loc_start=float(chunk.loc_start) if start is None else start,
+                loc_end=float(chunk.loc_end) if end is None else end,
+                sets_scale=sets_scale, preview=chunk.body[:200], title=item.path.name,
+                rel_path=item.rel_path, body=chunk.body,
+            ),
+            lambda: active_embedder.embed_texts([chunk.formatted_text], dim=config.dim, task="Document"),
+            probe="text_probe", path=item.path,
+        )
+
+    def _text_chunks(
+        item: DiscoveredFile, text: str, *, label: Optional[str] = None,
+    ) -> list[chunking_v2.TextChunk]:
+        return chunking_v2.chunk_text(
+            text, label or item.rel_path, model_id=config.model_id, dim=config.dim,
+            scope=config.scope, size_bytes=item.size,
+        )
+
+    def _vision_input(
+        item: DiscoveredFile, bucket: str, images: Sequence[Any], digest: str, sets_scale: int,
+        *, prompt: str = "", body: str = "", ocr: str = "", title: Optional[str] = None,
+        start: Optional[float] = None, end: Optional[float] = None,
+    ) -> ChunkInput:
+        key = _hash_key(f"v2|{bucket}", config.model_id, config.dim, f"{digest}|{prompt}")
+        return _embed(
+            ChunkInput(
+                0, key, bucket, loc_start=start, loc_end=end, sets_scale=sets_scale,
+                preview=(body or ocr or item.path.name)[:200], title=title or item.path.stem,
+                rel_path=item.rel_path, body=body, ocr_text=ocr,
+            ),
+            lambda: active_embedder.embed_images(
+                [tuple(images)] if prompt else images, texts=[prompt] if prompt else None, dim=config.dim,
+            ),
+            probe="text_probe" if prompt.removesuffix("<|image|>").strip() else None,
+            path=item.path,
+        )
+
+    def _standalone_image(item: DiscoveredFile, sets_scale: int) -> ChunkInput:
+        ocr = _extract(item.path, helper.ocr_image) if helper is not None and item.kind == "screenshot" else ""
+        return _vision_input(item, "image", (item.path,), _sha(item.path), sets_scale, ocr=ocr)
+
+    def _pdf_vision(item: DiscoveredFile, page: media_v2.PdfPageRoute, sets_scale: int) -> ChunkInput:
+        assert helper is not None
+        with TemporaryDirectory(prefix="egemma2-pdf-") as scratch:
+            out_dir = Path(scratch)
+
+            def render(path: Path) -> tuple[Path, str, str]:
+                png, digest = _rendered_image(helper.render_pdf_page(path, page.page_number, out_dir), out_dir)
+                return png, digest, helper.ocr_image(png) if page.needs_ocr else ""
+
+            png, digest, ocr = _extract(item.path, render)
+            prompt = page.prompt_text if page.run_text_probe else ""
+            return _vision_input(
+                item, page.route, (png,), digest, sets_scale, prompt=prompt,
+                body=prompt.removesuffix(" <|image|>"), ocr=ocr,
+                start=page.page_number, end=page.page_number,
+            )
+
+    def _audio_input(item: DiscoveredFile, win: media_v2.AudioWindow, sets_scale: int) -> ChunkInput:
+        key = _hash_key("v2|aud", config.model_id, config.dim, f"{_sha(item.path)}:{win.loc_start}:{win.loc_end}")
+        return _embed(
+            ChunkInput(
+                0, key, "audio", loc_start=win.loc_start, loc_end=win.loc_end, sets_scale=sets_scale,
+                preview=f"{item.path.name} [{win.loc_start:.1f}s-{win.loc_end:.1f}s]",
+                title=item.path.stem, rel_path=item.rel_path,
+            ),
+            lambda: active_embedder.embed_audio([win.waveform], dim=config.dim),
+            probe="audio_probe", path=item.path,
+        )
+
+    def _work(
+        work: _FileProgress, phase: str, cursor: int,
+    ) -> Iterator[tuple[int, Optional[Callable[[int], ChunkInput]]]]:
+        """Yield ordered work; defer page rendering and embeddings until selected for this pass."""
+        item = work.item
+        if item.kind == "pdf":
+            assert helper is not None
+            count = _extract(item.path, helper.pdf_page_count)
+            for idx in range(cursor, count):
+                page = _extract(item.path, helper.extract_pdf_page, idx + 1)
+                route = media_v2.route_pdf_page(
+                    page.text, page_number=page.page_number, has_visual_layout=page.has_visual_layout,
+                )
+                if phase == "text" and route.route == "text":
+                    label = f"{item.rel_path} > page {page.page_number}"
+                    key = _hash_key("v2|pdf-text", config.model_id, config.dim, f"{label}|{route.prompt_text}")
+                    chunk = chunking_v2.TextChunk(
+                        idx, key, item.rel_path, None, route.prompt_text,
+                        f"title: {label} | text: {route.prompt_text}", page.page_number, page.page_number,
+                    )
+                    yield idx, partial(_text_input, item, chunk)
+                elif phase == "vision" and route.route != "text":
+                    yield idx, partial(_pdf_vision, item, route)
+                else:
+                    yield idx, None
+        elif phase == "text" and item.kind == "video":
+            cues = []
+            for path in item.sidecars:
+                try:
+                    cues.extend(media_v2.parse_subtitles(_extract(path, extract_text), fmt=path.suffix))
+                except _ExtractionFailed:
+                    continue  # An optional sidecar must not block the video and soundtrack.
+            # Timestamp-aligned text rows remain independent of video/audio embeddings.
+            cues.sort(key=lambda cue: (cue.loc_start, cue.loc_end))
+            for idx, cue in enumerate(cues[cursor:], cursor):
+                prompt = f"title: {item.rel_path} | text: {cue.text}"
+                key = _hash_key("v2|subtitle", config.model_id, config.dim, prompt)
+                chunk = chunking_v2.TextChunk(idx, key, item.rel_path, None, cue.text, prompt, 0, 0)
+                yield idx, partial(_text_input, item, chunk, start=cue.loc_start, end=cue.loc_end)
+        elif phase == "text":
+            text = _extract(item.path, extract_text)
+            if item.path.suffix.lower() in _MARKDOWN_EXTENSIONS and "vision" not in work.cursor:
+                if not _markdown_units(item, text):
+                    work.cursor["vision"] = -1
+            chunks = _text_chunks(item, text)
+            for idx in range(cursor, len(chunks)):
+                yield idx, partial(_text_input, item, chunks[idx])
+        elif phase == "vision" and item.kind in {"image", "screenshot"}:
+            if cursor == 0:
+                yield 0, partial(_standalone_image, item)
+        elif phase == "vision" and item.kind == "video":
+            shots = _extract(item.path, media_v2.sample_video_frames)
+            del shots[:cursor]
+            shots.reverse()
+            idx = cursor
+            while shots:
+                shot = shots.pop()
+                yield idx, partial(
+                    _vision_input, item, "video", (shot.image,),
+                    f"{_sha(item.path)}:{shot.loc_start}:{shot.ahash}",
+                    start=shot.loc_start, end=shot.loc_end,
+                )
+                idx += 1
+        elif phase == "vision" and item.kind == "html":
+            if (
+                item.size > MAX_HTML_RENDER_BYTES
+                or (config.scope == "code" and item.size < chunking_v2.HTML_RAW_LIMIT)
+            ):
+                return
+            source = _extract(item.path, extract_text)
+            if not _VISUAL_HTML.search(_HTML_NONCONTENT.sub("", source)):
+                return
+            body = "\n\n".join(ch.body for ch in _text_chunks(item, source))[:chunking_v2.MAX_CHARS]
+            assert helper is not None
+            with TemporaryDirectory(prefix="egemma2-html-") as scratch:
+                out_dir = Path(scratch)
+
+                def render(path: Path) -> list[tuple[Path, str]]:
+                    # WebKit's allowed read directory must contain only the vetted page,
+                    # never arbitrary siblings (secrets, cloud placeholders or caches).
+                    isolated = out_dir / "source"
+                    isolated.mkdir()
+                    source_copy = isolated / path.name
+                    source_copy.write_text(source, encoding="utf-8")
+                    result = helper.render_html(source_copy, out_dir)
+                    return [_rendered_image(Path(p), out_dir) for p in result["images"][:2]]
+
+                viewports = _extract(item.path, render)
+                for idx, (png, digest) in enumerate(viewports[cursor:], cursor):
+                    yield idx, partial(
+                        _vision_input, item, "composite_vision", (png,), digest,
+                        prompt=f"{body} <|image|>".strip(), body=body,
+                    )
+                    png.unlink(missing_ok=True)
+        elif phase == "vision":
+            units = _markdown_units(item, _extract(item.path, extract_text))
+            for idx, unit in enumerate(units[cursor:], cursor):
+                for image_path in unit.image_paths:
+                    approved[image_path] = item
+                yield idx, partial(
+                    _vision_input, item, "composite_vision", unit.image_paths,
+                    _sha(unit.image_paths[0]), prompt=unit.prompt_text,
+                    body=unit.prompt_text.removesuffix(" <|image|>"), title=unit.title,
+                )
+        elif phase == "audio":
+            if item.kind == "video" and audio_decoder is None and not _extract(item.path, has_audio_stream):
+                return
+            if audio_decoder is not None:
+                windows = media_v2.slice_audio_windows(_extract(item.path, audio_decoder))
+                for idx in range(cursor, len(windows)):
+                    yield idx, partial(_audio_input, item, windows[idx])
+                return
+            with closing(iter(media_v2.decode_audio_pcm16k(item.path))) as blocks:
+                windows = _iter_audio_windows(blocks)
+                idx = 0
+                while True:
+                    if _phase_expired() or not _ready(wait_for_cpu=False):
+                        raise _SlicePaused
+                    try:
+                        win = _extract(item.path, lambda _: next(windows))
+                    except StopIteration:
+                        break
+                    if win is not None:
+                        if idx >= cursor:
+                            yield idx, partial(_audio_input, item, win)
+                        idx += 1
+
+    def _save(work: _FileProgress, chunks: list[ChunkInput]) -> None:
+        item = work.item
+        existing = store.get_file(item.path)
+        if existing and work.reset:
+            if len(replaced_probes) >= _FILES_PER_ROOT:
+                replaced_probes.pop(next(iter(replaced_probes)))  # Keep the working set bounded.
+            replaced_probes[item.path] = {
+                key: json.loads(metadata) for key, metadata in store._conn.execute(
+                    "SELECT chunk_key, metadata_json FROM chunks "
+                    "WHERE file_id = ? AND chunk_key IS NOT NULL AND metadata_json != '{}'",
+                    (existing.id,),
+                )
+            }
+        complete = all(work.cursor.get(p) == -1 for p in work.phases)
+        with store._conn:
+            if existing and work.reset:
+                _watch_reconcile.remember_file_vectors(store, existing.id)
+            fid = store.upsert_file(
+                dir_id=item.dir_id, path=item.path, dev=item.dev, ino=item.ino, mtime=item.mtime,
+                size=item.size, kind=item.kind, scope=config.scope, sha256=hashes.get(item.path),
+                backfill_complete=int(complete),
+                info={
+                    "watch_cursor": work.cursor, "watch_subtitles": item.subtitle_stamp,
+                    "watch_helper": helper is not None,
+                },
+                _commit=False,
+            )
+            if work.reset:
+                store._clear_file_chunks(fid)
+            if chunks:
+                row = store._conn.execute(
+                    "SELECT chunk_index FROM chunks WHERE file_id=? ORDER BY chunk_index DESC LIMIT 1", (fid,),
+                ).fetchone()
+                start = row[0] + 1 if row else 0
+                store._insert_file_chunks(fid, [replace(ch, chunk_index=start + i) for i, ch in enumerate(chunks)])
+        work.reset = False
+        if complete:
+            replaced_probes.pop(item.path, None)
+
+    def _run_file_phase(work: _FileProgress, phase: str, sets_scale: int) -> bool:
+        """Return False on a pause, after closing extraction and saving progress."""
+        item = work.item
+        start = work.cursor.get(phase, 0)
+        cursor = start
+        chunks = []
+        paused = False
+        try:
+            with closing(_work(work, phase, start)) as source:
+                while not _phase_expired():
+                    try:
+                        idx, make_chunk = next(source)
+                    except StopIteration:
+                        cursor = -1
+                        break
+                    cursor = idx
+                    if sets_scale and idx >= head_limit:
+                        break
+                    if not _ready(wait_for_cpu=False):
+                        raise _SlicePaused
+                    if make_chunk is not None:
+                        chunks.append(make_chunk(sets_scale))
+                    cursor = idx + 1
+        except _SlicePaused:
+            paused = True
+        except _ExtractionFailed:
+            failed.add(item.path)
+        finally:
+            probe_cache.clear()
+        if cursor != start or chunks:
+            work.cursor[phase] = cursor
+            _save(work, chunks)
+        return not paused
+
+    def _phases_for(item: DiscoveredFile) -> tuple[str, ...]:
+        if item.kind == "pdf":
+            return ("text", "vision") if helper is not None else ()
+        if item.kind == "video":
+            return _PHASES
+        if item.kind in {"image", "screenshot"}:
+            return ("vision",)
+        if item.kind == "audio":
+            return ("audio",)
+        if item.path.suffix.lower() in _MARKDOWN_EXTENSIONS or (item.kind == "html" and helper is not None):
+            return ("text", "vision")
+        return ("text",)
+
+    def _gist_jobs(items: Sequence[DiscoveredFile]) -> Iterator[tuple[DiscoveredFile, media_v2.CompositeUnit, str]]:
+        visuals: dict[int, list[DiscoveredFile]] = defaultdict(list)
+        for item in items:
+            if item.kind in {"image", "screenshot"}:
+                visuals[item.dir_id].append(item)
+        for dir_id, files in visuals.items():
+            directory = store.get_directory(dir_id)
+            if directory is None:
+                continue
+            item = files[0]
+            # A folder's eligible images may arrive across multiple crawl batches.
+            sources = {f.path for f in files}
+            sources.update(Path(row[0]) for row in store._conn.execute(
+                "SELECT path FROM files WHERE dir_id=? AND scope=? AND kind IN ('image','screenshot') "
+                "ORDER BY path LIMIT 12", (dir_id, config.scope),
+            ))
+            stamps = {}
+            for path in sorted(sources):
+                if _eligible_now(item, path):
+                    try:
+                        st = path.lstat()
+                    except OSError:
+                        continue
+                    stamps[path] = [str(path), st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino]
+            gist = media_v2.build_folder_gist(stamps, folder_context=directory.rel_label)
+            if gist is None:
+                continue
+            seed = json.dumps([gist.prompt_text, gist.max_soft_tokens, [stamps[p] for p in gist.image_paths]])
+            key = _hash_key("v2|gist", config.model_id, config.dim, seed)
+            existing = store.get_file(item.dir_path / ".folder_gist")
+            if existing is None or existing.info.get("watch_gist_key") != key:
+                yield item, gist, key
+
+    def _index_gist(item: DiscoveredFile, gist: media_v2.CompositeUnit, key: str) -> None:
+        path = item.dir_path / ".folder_gist"
+        chunk = _embed(
+            ChunkInput(
+                0, key, "folder_gist", preview=gist.prompt_text[:200], title=item.dir_path.name,
+                rel_path=item.dir_path.name, body=gist.prompt_text,
+            ),
+            lambda: active_embedder.embed_images(
+                [gist.image_paths], texts=[gist.prompt_text], dim=config.dim,
+                max_soft_tokens=gist.max_soft_tokens,
+            ),
+            probe="text_probe",
+        )
+        with store._conn:
+            fid = store.upsert_file(
+                dir_id=item.dir_id, path=path, dev=_GIST_DEV, ino=-item.dir_id, mtime=0.0,
+                size=len(gist.image_paths), kind="folder", scope=config.scope,
+                info={"watch_gist_key": key, "watch_dev": item.dev}, _commit=False,
+            )
+            _watch_reconcile.remember_file_vectors(store, fid)
+            store._clear_file_chunks(fid)
+            store._insert_file_chunks(fid, [chunk])
+        probe_cache.clear()
+
+    parity_checked = False
+    parity_text_active = False
+    labels_left = _LABELS_PER_SLICE
+    gists_left = _GISTS_PER_SLICE
+
+    def _ensure_parity() -> None:
+        nonlocal parity_checked, parity_text_active
+        if parity_checked:
+            return
+        _apply_caps("text")
+        _yield_gpu()
+        golden = active_embedder.embed_texts([_GOLDEN_TEXT], dim=config.dim, task="Document")
+        runtime, probes = getattr(active_embedder, "parity_versions", lambda: ("injected", {}))()
+        store.ensure_golden_parity(
+            np.asarray(golden).reshape(config.dim), model_id=config.model_id,
+            runtime_version=runtime, probe_versions=probes,
+        )
+        parity_checked = parity_text_active = True
+
+    def _run_batch(items: list[DiscoveredFile], pending: list[_FileProgress], sets_scale: int) -> None:
+        nonlocal labels_left, gists_left, parity_text_active, phase_deadline
+        dirs = {}
+        if sets_scale:
+            for item in items:
+                if len(dirs) >= labels_left:
+                    break
+                directory = store.get_directory(item.dir_id)
+                if directory is not None and directory.chunk_key is None:
+                    dirs[item.dir_id] = item, directory
+        gists = list(islice(_gist_jobs(items), gists_left)) if sets_scale else []
+
+        def file_work(phase: str) -> list[_FileProgress]:
+            return [
+                work for work in pending
+                if phase in work.phases and work.item.path not in failed
+                and work.cursor.get(phase, 0) >= 0
+                and (not sets_scale or work.cursor.get(phase, 0) < head_limit)
+            ]
+
+        for phase_idx, phase in enumerate(_PHASES):
+            phase_items = file_work(phase)
+            labels = list(dirs.values()) if phase == "text" else []
+            gist_work = gists if phase == "vision" else []
+            if not (phase_items or labels or gist_work):
+                continue
+            if not _ready():
+                return
+            _ensure_parity()
+            if phase != "text" and parity_text_active:
+                active_embedder.unload()
+                parity_text_active = False
+            if phase != "text" or not parity_text_active:
+                _apply_caps(phase)
+            if sets_scale:
+                stats.phase_order.append(phase)
+            remaining_phases = sum(bool(file_work(p) or (p == "vision" and gists))
+                                   for p in _PHASES[phase_idx + 1:])
+            if deadline is not None and remaining_phases:
+                now = clock()
+                phase_deadline = now + max(0.0, deadline - now) / (1 + remaining_phases)
+            try:
+                for work in phase_items:
+                    # Yield the batch (not the slice) between work units to
+                    # give vision and audio time even with a text backlog.
+                    while not _phase_expired() and _ready():
+                        if _run_file_phase(work, phase, sets_scale):
+                            break
+                    if _phase_expired():
+                        break
+                    if stats.held or stats.timed_out_slice:
+                        return
+                for item, directory in labels:
+                    if _phase_expired():
+                        break
+                    if not _ready():
+                        return
+                    if not _eligible_now(item, item.path):
+                        continue
+                    label = directory.rel_label
+                    key = _hash_key("v2|dir", config.model_id, config.dim, label)
+                    if not store.has_vector(key):
+                        _yield_gpu()
+                        vec = active_embedder.embed_texts([label], dim=config.dim, task="Document")
+                        store.upsert_vector(key, np.asarray(vec).reshape(config.dim), dtype="float16")
+                        stats.dirs_embedded += 1
+                    store.upsert_directory(directory.path, label, scope=directory.scope, chunk_key=key)
+                    labels_left -= 1
+                for item, gist, key in gist_work:
+                    if _phase_expired():
+                        break
+                    if not _ready():
+                        return
+                    if all(path not in failed and _eligible_now(item, path) for path in gist.image_paths):
+                        _index_gist(item, gist, key)
+                        gists_left -= 1
+            finally:
+                phase_deadline = None
+                active_embedder.unload()
+                parity_text_active = False
+
+    def _consume(scans: list[RootScan], stage: FileStage) -> bool:
+        items = []
+        pending = []
+        jobs: list[tuple[RootScan, QueuedFile, _FileProgress | None]] = []
+        seen = set()
+        promoted = False
+        for scan in scans:
+            for job in state.files(scan, _FILES_PER_ROOT, stage=stage):
+                if _deadline_reached():
+                    break
+                if job.path in seen:
+                    state.finish(scan, job.sequence)
+                    continue  # Nested configured roots can discover the same filesystem entry.
+                seen.add(job.path)
+                item, moved = _discovered_file(
+                    store, policies[scan.root], job, quarantine.is_quarantined, helper is not None,
+                )
+                stats.files_moved += moved
+                if item is None:
+                    state.finish(scan, job.sequence)
+                    continue
+                if stage == "tail" and item.needs_embed:
+                    state.defer(scan, job.sequence, stage="opening")
+                    promoted = True
+                    break
+                items.append(item)
+                approved[item.path] = item
+                approved.update((path, item) for path in item.sidecars)
+                work = None
+                if (item.needs_embed or item.needs_backfill) and (phases := _phases_for(item)):
+                    existing = None if item.needs_embed else store.get_file(item.path)
+                    cursor = existing.info.get("watch_cursor", {}) if existing else {}
+                    if existing and existing.sha256:
+                        hashes[item.path] = existing.sha256
+                    work = _FileProgress(item, phases, cursor, reset=not cursor)
+                    pending.append(work)
+                jobs.append((scan, job, work))
+            if promoted:
+                break
+        try:
+            if promoted:
+                return True  # Known new openings outrank every prepared tail.
+            _run_batch(items, pending, int(stage == "opening"))
+            for scan, job, work in jobs:
+                if work is None or work.item.path in failed or all(work.cursor.get(p) == -1 for p in work.phases):
+                    state.finish(scan, job.sequence)
+                    replaced_probes.pop(Path(job.path), None)
+                elif all(work.cursor.get(p, 0) == -1 or work.cursor.get(p, 0) >= head_limit for p in work.phases):
+                    state.defer(scan, job.sequence, stage="tail")
+                else:
+                    state.defer(scan, job.sequence)
+        finally:
+            # An exception (including a rolled-back save) never acknowledges jobs.
+            approved.clear()
+            failed.clear()
+            hashes.clear()
+        return False
+
+    with ExitStack() as stack:
+        try:
+            helper = stack.enter_context(helper_client if helper_client is not None else HelperClient())
+        except FileNotFoundError:
+            if helper_client is not None:
+                raise
+            helper = None  # Foreground/deep indexing still works without the optional app.
+        get_telemetry = telemetry_fn or (
+            (lambda: asdict(helper.telemetry())) if helper is not None else _default_telemetry
+        )
+        if not _ready() or not policies:
+            return stats
+        # Serialize Watch writers by DB, including callers with different journal paths.
+        # Do not unlink the lock file: another process may already have the inode open.
+        import fcntl
+
+        db_path = config.db_path.expanduser().resolve()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = stack.enter_context(db_path.with_name(db_path.name + ".watch.lock").open("ab"))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            stats.held = True
+            stats.hold_reason = "another Watch slice is using this index"
+            return stats
+        quarantine = fs_guards.ExtractionQuarantine(config.state_dir)
+        quarantine.recover_stale_sessions()
+        store = stack.enter_context(StoreV2(db_path))
+        stack.callback(active_embedder.unload)
+        store.ensure_compatible(config.model_id, config.dim)
+        _migrate_gist_identities(store)
+        state = WatchState(store)
+        scans = [state.begin(root, config.scope) for root in policies]
+        if all(state.is_reviewed(scan) for scan in scans):
+            scans = [state.restart(scan) for scan in scans]
+        # Rotate the starting root across processes, even if a tiny budget permits
+        # only one batch. Each round then takes a bounded number of roots/jobs.
+        order_key = "watch_rotation:" + hashlib.sha256(
+            json.dumps([config.scope, list(policies)]).encode()
+        ).hexdigest()[:16]
+        offset = int(store.get_meta().get(order_key, "0")) % len(scans)
+        store.set_meta(order_key, str((offset + 1) % len(scans)))
+        order = scans[offset:] + scans[:offset]
+        skips: Counter[str] = Counter()
+        try:
+            while _ready():
+                for start in range(0, len(order), _ROOTS_PER_ROUND):
+                    group = order[start:start + _ROOTS_PER_ROUND]
+                    # A small producer:consumer window avoids loading every queued path
+                    # or letting discovery bury new work behind an unbounded open queue.
+                    for scan in group:
+                        if state.is_exhausted(scan) or state.has_files(scan, stage="opening", offset=_FILES_PER_ROOT):
+                            continue
+                        if not _ready():
+                            return stats
+                        began = clock()
+                        batch = _watch_discovery.advance(
+                            state, scan, policies[scan.root], _classify_watch_kind,
+                            expired=_deadline_reached, quarantined=quarantine.is_quarantined,
+                            uncapped=deadline is None,
+                        )
+                        stats.discovery_seconds += clock() - began
+                        stats.files_scanned += batch.files
+                        skips.update(batch.skips)
+                    if not _ready():
+                        return stats
+                    _consume(group, "opening")
+                if stats.held or stats.timed_out_slice:
+                    return stats
+                if any(not state.is_exhausted(scan) or state.has_files(scan, stage="opening") for scan in scans):
+                    continue
+                for start in range(0, len(order), _ROOTS_PER_ROUND):
+                    if not _ready():
+                        return stats
+                    if _consume(order[start:start + _ROOTS_PER_ROUND], "tail"):
+                        break
+                # A tail observed a newer fingerprint. Give its new opening priority.
+                if any(state.has_files(scan) for scan in scans):
+                    continue
+                # Only now are moves in all configured roots reconciled.
+                began = clock()
+                for scan in scans:
+                    if not state.is_reviewed(scan):
+                        if not _ready():
+                            return stats
+                        deleted, pruned = _review_root(store, state, scan)
+                        stats.files_deleted += deleted
+                        stats.orphans_pruned += pruned
+                with store._conn:
+                    pruned, gc_done = _watch_reconcile.collect_vectors(store)
+                stats.orphans_pruned += pruned
+                stats.discovery_seconds += clock() - began
+                if gc_done and all(state.is_reviewed(scan) for scan in scans):
+                    break
+        finally:
+            _finish_discovery_stats(stats, state, scans, skips)
+    return stats

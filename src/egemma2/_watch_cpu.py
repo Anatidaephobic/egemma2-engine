@@ -1,0 +1,133 @@
+"""Sample recent macOS CPU occupancy without relying on a particular helper build."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import lru_cache
+
+_HOST_CPU_LOAD_INFO = 3  # <mach/host_info.h>: CPU tick counters in user/system/idle/nice order.
+_IDLE = 2
+_COUNTER_MASK = (1 << 32) - 1
+_SAMPLE_INTERVAL = 0.5
+_MAX_SAMPLE_AGE = 5.0  # Allow a 3 s CPU retry to use its elapsed window, but discard older baselines.
+_Ticks = tuple[int, int, int, int]
+
+
+@lru_cache(maxsize=1)
+def _mach_cpu_api() -> tuple[ctypes.CDLL, int] | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        lib = ctypes.CDLL(None)
+        port, integer = ctypes.c_uint32, ctypes.c_int32
+        lib.mach_host_self.argtypes = []
+        lib.mach_host_self.restype = port
+        lib.host_statistics.argtypes = [port, integer, ctypes.POINTER(integer), ctypes.POINTER(port)]
+        lib.host_statistics.restype = integer
+        lib.mach_port_deallocate.argtypes = [port, port]
+        lib.mach_port_deallocate.restype = integer
+        return lib, port.in_dll(lib, "mach_task_self_").value
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _read_host_ticks() -> _Ticks | None:
+    api = _mach_cpu_api()
+    if api is None:
+        return None
+    lib, task = api
+    ticks = (ctypes.c_uint32 * 4)()
+    count = ctypes.c_uint32(len(ticks))
+    host = lib.mach_host_self()
+    if not host:
+        return None
+    try:
+        result = lib.host_statistics(
+            host, _HOST_CPU_LOAD_INFO, ctypes.cast(ticks, ctypes.POINTER(ctypes.c_int32)), ctypes.byref(count),
+        )
+        if result != 0 or count.value != len(ticks):
+            return None
+        return ticks[0], ticks[1], ticks[2], ticks[3]
+    finally:
+        lib.mach_port_deallocate(task, host)
+
+
+@dataclass(frozen=True)
+class _Sample:
+    ticks: _Ticks
+    at: float
+    own_cpu: float
+    cores: int
+
+
+class CpuBusySampler:
+    """One slice's short, demand-driven estimate of CPU capacity used by other work."""
+
+    def __init__(
+        self, *,
+        read_ticks: Callable[[], _Ticks | None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        process_clock: Callable[[], float] = time.process_time,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._read_ticks = read_ticks if read_ticks is not None else _read_host_ticks
+        self._clock = clock
+        self._process_clock = process_clock
+        self._sleep = sleep
+        self._previous: _Sample | None = None
+        self._fraction: float | None = None
+
+    def _take_sample(self, cores: int) -> _Sample | None:
+        ticks = self._read_ticks()
+        if ticks is None:
+            return None
+        return _Sample(ticks, self._clock(), self._process_clock(), cores)
+
+    def sample(self, cores: int, *, deadline: float | None = None) -> float | None:
+        cores = max(1, cores)
+        now = self._clock()
+        if deadline is not None and now >= deadline:
+            return None
+
+        previous = self._previous
+        if previous is not None and previous.cores == cores:
+            age = now - previous.at
+            if 0 <= age < _SAMPLE_INTERVAL:
+                return self._fraction
+            if not 0 <= age <= _MAX_SAMPLE_AGE:
+                previous = None
+        else:
+            previous = None
+
+        if previous is None:
+            # Prime at startup or after a stale/reset baseline; don't block on every checkpoint.
+            self._previous = self._fraction = None
+            previous = self._take_sample(cores)
+            if previous is None:
+                return None
+            delay = _SAMPLE_INTERVAL if deadline is None else min(_SAMPLE_INTERVAL, deadline - self._clock())
+            if delay > 0:
+                self._sleep(delay)
+            if deadline is not None and self._clock() >= deadline:
+                return None
+
+        current = self._take_sample(cores)
+        self._previous, self._fraction = current, None
+        if current is None:
+            return None
+        # Cumulative 32-bit ticks wrap, but a large modular jump in a few seconds indicates a reset.
+        deltas = tuple((after - before) & _COUNTER_MASK for before, after in zip(previous.ticks, current.ticks))
+        if any(delta > _COUNTER_MASK // 2 for delta in deltas):
+            return None
+        elapsed = current.at - previous.at
+        total = sum(deltas)
+        if elapsed <= 0 or total == 0:
+            return None
+        busy = (total - deltas[_IDLE]) / total
+        own_share = max(0.0, current.own_cpu - previous.own_cpu) / (elapsed * cores)
+        self._fraction = max(0.0, busy - own_share)
+        return self._fraction
