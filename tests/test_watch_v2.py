@@ -558,12 +558,12 @@ def test_watch_saves_audio_cursor_and_closes_decoder_before_cpu_retry(tmp_path, 
     decode_events = []
     embedding_unloads = []
 
-    def decode(path):
+    def decode(path, *, start_sample=0):
         assert path == audio_path
         decode_events.append("opened")
         try:
             block = np.full(16000, 0.2, dtype=np.float32)
-            for _ in range(55):
+            for _ in range(start_sample // 16000, 55):
                 yield block
         finally:
             decode_events.append("closed")
@@ -576,7 +576,7 @@ def test_watch_saves_audio_cursor_and_closes_decoder_before_cpu_retry(tmp_path, 
         assert decode_events == ["opened", "closed"]
         assert embedder.unload_count > embedding_unloads[0]
         with StoreV2(config.db_path) as store:
-            assert store.get_file(audio_path).info["watch_cursor"] == {"audio": 1}
+            assert store.get_file(audio_path).info["watch_cursor"] == {"audio": 1, "audio_sample": 25 * 16000}
             chunks = store.get_neighbor_chunks(audio_path, 0)
             assert [(c.loc_start, c.loc_end) for c in chunks] == [(0.0, 30.0)]
         clock.sleep(seconds)
@@ -605,7 +605,173 @@ def test_watch_saves_audio_cursor_and_closes_decoder_before_cpu_retry(tmp_path, 
         assert [(c.loc_start, c.loc_end) for c in chunks] == [(0.0, 30.0), (25.0, 55.0)]
 
 
-@pytest.mark.parametrize("legacy_load,busy_first", [(2.4, False), (0.95, False), (2.4, True)])
+def test_watch_streaming_audio_progress_across_silence_and_sound(tmp_path, monkeypatch):
+    sr = 16000
+    pcm = np.repeat(np.r_[np.zeros(80), np.linspace(0.1, 0.5, 50)].astype(np.float32), sr)
+
+    def index_fixture(config, *, bounded):
+        path = config.roots[0] / "clip.wav"
+        path.write_bytes(b"same synthetic clip in both indexes")
+        embedder = _FakePhaseEmbedder()
+        clock = _WatchClock()
+        opens = []
+        waveforms = []
+
+        def decode(source, *, start_sample=0):
+            assert source == path
+            decoded = [start_sample, 0]
+            opens.append(decoded)
+            for offset in range(start_sample, len(pcm), sr):
+                block = pcm[offset:offset + sr]
+                decoded[1] += len(block)
+                clock.now += 1
+                yield block
+
+        def embed_audio(windows, **kwargs):
+            waveforms.extend(window.copy() for window in windows)
+            if bounded:
+                clock.now += 33  # End the slice immediately after each audible forward.
+            return _FakePhaseEmbedder.embed_audio(embedder, windows, **kwargs)
+
+        monkeypatch.setattr(media_v2, "decode_audio_pcm16k", decode)
+        monkeypatch.setattr(embedder, "embed_audio", embed_audio)
+        paused_after_audio = False
+        for step in range(8 if bounded else 1):
+            stats = _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict)
+            assert stats.files_quarantined == 0 and not stats.held
+            with StoreV2(config.db_path) as store:
+                file = store.get_file(path)
+                if bounded and step == 0:
+                    assert stats.timed_out_slice and not embedder.audio_calls
+                if bounded and step == 1:
+                    assert opens[1][0] > 0, "the second slice replayed the silent prefix from sample zero"
+                if bounded and len(waveforms) == 1:
+                    assert stats.timed_out_slice and file is not None and not file.backfill_complete
+                    rows = store.get_neighbor_chunks(path, 0)
+                    assert [(r.loc_start, r.loc_end) for r in rows] == [(75.0, 105.0)]
+                    paused_after_audio = True
+                if file is not None and file.backfill_complete:
+                    rows = store._conn.execute(
+                        "SELECT chunk_index, loc_start, loc_end, sets_scale, chunks.chunk_key, embedding "
+                        "FROM chunks JOIN vectors USING (chunk_key) WHERE file_id = ? ORDER BY chunk_index",
+                        (file.id,),
+                    ).fetchall()
+                    assert store._conn.execute("SELECT count(*) FROM vectors").fetchone()[0] == 3
+                    break
+        else:
+            pytest.fail("the streaming audio did not finish in bounded slices")
+        if bounded:
+            assert paused_after_audio
+            assert all(start % (25 * sr) == 0 and samples <= 56 * sr for start, samples in opens)
+            assert [start for start, _ in opens] == sorted({start for start, _ in opens})
+        assert embedder.audio_calls == [1, 1]  # The three silent windows made no forwards.
+        return [tuple(row) for row in rows], waveforms
+
+    bounded_dir = tmp_path / "bounded"
+    bounded_dir.mkdir()
+    full_dir = tmp_path / "full"
+    full_dir.mkdir()
+    sliced_rows, sliced_waveforms = index_fixture(
+        _watch_config(bounded_dir, first_share_chunks=1, max_minutes=0.55), bounded=True,
+    )
+    full_rows, full_waveforms = index_fixture(
+        _watch_config(full_dir, first_share_chunks=1, max_minutes=0), bounded=False,
+    )
+    assert sliced_rows == full_rows
+    assert [row[:4] for row in sliced_rows] == [(0, 75.0, 105.0, 1), (1, 100.0, 130.0, 0)]
+    for sliced, full, window in zip(sliced_waveforms, full_waveforms, media_v2.slice_audio_windows(pcm), strict=True):
+        np.testing.assert_array_equal(sliced, full)
+        np.testing.assert_array_equal(sliced, window.waveform)
+    np.testing.assert_array_equal(sliced_waveforms[0][-5 * sr:], sliced_waveforms[1][:5 * sr])
+
+
+@pytest.mark.parametrize("at_eof", [False, True])
+def test_watch_streaming_audio_resumes_legacy_audible_cursor(tmp_path, monkeypatch, at_eof):
+    config = _watch_config(tmp_path, max_minutes=0 if at_eof else 0.05, first_share_chunks=1)
+    path = config.roots[0] / "legacy.wav"
+    path.write_bytes(b"synthetic fixture")
+    sr = 16000
+    pcm = np.r_[np.zeros(55 * sr, dtype=np.float32), np.full((25 if at_eof else 26) * sr, 0.2, dtype=np.float32)]
+    clock = _WatchClock()
+    embedder = _FakePhaseEmbedder()
+    starts = []
+
+    def decode(source, *, start_sample=0):
+        assert source == path
+        starts.append(start_sample)
+        for offset in range(start_sample, len(pcm), sr):
+            yield pcm[offset:offset + sr]
+
+    def embed_audio(windows, **kwargs):
+        if not embedder.audio_calls:
+            clock.now += 4
+        return _FakePhaseEmbedder.embed_audio(embedder, windows, **kwargs)
+
+    monkeypatch.setattr(media_v2, "decode_audio_pcm16k", decode)
+    monkeypatch.setattr(embedder, "embed_audio", embed_audio)
+    initial = _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict)
+    assert initial.timed_out_slice is not at_eof
+    with StoreV2(config.db_path) as store, store._conn:
+        file = store.get_file(path)
+        assert file.backfill_complete == int(at_eof)
+        file.info["watch_cursor"] = {"audio": 1}  # Simulate an old pause before checking EOF.
+        store._conn.execute(
+            "UPDATE files SET info_json = ?, backfill_complete = 0 WHERE id = ?", (json.dumps(file.info), file.id),
+        )
+
+    stats = _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict)
+    assert not (stats.held or stats.timed_out_slice or stats.files_quarantined)
+    assert starts == [0, 50 * sr] and embedder.audio_calls == ([1] if at_eof else [1, 1])
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(path).backfill_complete
+        expected = [(50.0, 80.0, 1)]
+        if not at_eof:
+            expected.append((75.0, 81.0, 0))
+        assert [(c.loc_start, c.loc_end, c.sets_scale) for c in store.get_neighbor_chunks(path, 0)] == expected
+
+
+def test_watch_streaming_audio_edit_invalidates_sample_cursor(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path, max_minutes=0.05)
+    path = config.roots[0] / "edited.wav"
+    path.write_bytes(b"original")
+    clock = _WatchClock()
+    embedder = _FakePhaseEmbedder()
+    starts = []
+
+    def decode(source, *, start_sample=0):
+        starts.append(start_sample)
+        edited = source.read_bytes() != b"original"
+        block = np.full(16000, 0.4 if edited else 0.2, dtype=np.float32)
+        for _ in range(start_sample // 16000, 4 if edited else 55):
+            yield block
+
+    def embed_audio(windows, **kwargs):
+        if not embedder.audio_calls:
+            clock.now += 4
+        return _FakePhaseEmbedder.embed_audio(embedder, windows, **kwargs)
+
+    monkeypatch.setattr(media_v2, "decode_audio_pcm16k", decode)
+    monkeypatch.setattr(embedder, "embed_audio", embed_audio)
+    assert _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict).timed_out_slice
+    with StoreV2(config.db_path) as store:
+        file = store.get_file(path)
+        assert file.info["watch_cursor"] == {"audio": 1, "audio_sample": 25 * 16000}
+        (original,) = store.get_neighbor_chunks(path, 0)
+        assert (original.loc_start, original.loc_end) == (0.0, 30.0)
+
+    path.write_bytes(b"edited clip with a new size")
+    os.utime(path, (file.mtime + 1, file.mtime + 1))
+    stats = _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict)
+    assert not (stats.held or stats.timed_out_slice or stats.files_quarantined)
+    assert starts == [0, 0] and embedder.audio_calls == [1, 1]
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(path).backfill_complete
+        (edited,) = store.get_neighbor_chunks(path, 0)
+        assert (edited.loc_start, edited.loc_end, edited.sets_scale) == (0.0, 4.0, 1)
+        assert edited.chunk_key != original.chunk_key and not store.has_vector(original.chunk_key)
+
+
+@pytest.mark.parametrize("legacy_load,busy_first", [(2.4, False), (0.95, False), (0.95, True)])
 def test_watch_uses_real_sample_instead_of_legacy_helper_load_average(tmp_path, monkeypatch, legacy_load, busy_first):
     config = _watch_config(tmp_path)
     (config.roots[0] / "note.md").write_text("This document contains a full sentence for indexing.")
@@ -696,7 +862,8 @@ def test_video_sidecars_soundtrack_and_resume(tmp_path, monkeypatch):
     ])
     decoded = []
 
-    def decode(path):
+    def decode(path, *, start_sample=0):
+        assert start_sample == 0
         decoded.append(path)
         yield np.full(3 * 16000, 0.2, dtype=np.float32)
 
@@ -742,7 +909,7 @@ def test_streamed_audio_windows_match_media_slicer(seconds):
     if seconds > 30:
         pcm[:30 * sr] = 0  # A silent first window must not shift the later timestamps.
     blocks = (pcm[offset:offset + sr] for offset in range(0, len(pcm), sr))
-    observed = [window for window in watch_v2._iter_audio_windows(blocks) if window is not None]
+    observed = [window for _, window in watch_v2._iter_audio_windows(blocks) if window is not None]
     expected = media_v2.slice_audio_windows(pcm)
     assert [(w.loc_start, w.loc_end) for w in observed] == [(w.loc_start, w.loc_end) for w in expected]
     for actual, reference in zip(observed, expected, strict=True):

@@ -599,11 +599,17 @@ def _rendered_image(path: Path, scratch: Path) -> tuple[Path, str]:
     return image, _file_sha256_local(image)
 
 
-def _iter_audio_windows(blocks: Iterator[np.ndarray]) -> Iterator[Optional[media_v2.AudioWindow]]:
-    """Bound streaming decode to one 30 s window, 5 s overlap and one lookahead block."""
-    sr = 16000
-    window, hop = 30 * sr, 25 * sr
-    offset = 0
+_AUDIO_RATE = 16000
+_AUDIO_HOP = 25 * _AUDIO_RATE
+
+
+def _iter_audio_windows(
+    blocks: Iterator[np.ndarray], *, start_sample: int = 0,
+) -> Iterator[tuple[int, Optional[media_v2.AudioWindow]]]:
+    """Yield (next sample or -1 at EOF, window or None for silence), with one lookahead block."""
+    sr = _AUDIO_RATE
+    window = 30 * sr
+    offset = start_sample
     carry = np.empty(0, dtype=np.float32)
     while True:
         parts = [carry]
@@ -619,22 +625,22 @@ def _iter_audio_windows(blocks: Iterator[np.ndarray]) -> Iterator[Optional[media
             return
         samples = np.concatenate(parts)
         active = media_v2.slice_audio_windows(samples[:window])
-        if active:
-            start = offset / sr
-            yield replace(active[0], loc_start=start, loc_end=start + active[0].loc_end)
-        else:
-            yield None  # Give the scheduler a checkpoint even for long silent files.
-        if length <= window:
+        next_sample = offset + _AUDIO_HOP if length > window else -1
+        start = offset / sr
+        audio = replace(active[0], loc_start=start, loc_end=start + active[0].loc_end) if active else None
+        yield next_sample, audio
+        if next_sample == -1:
             return
-        carry = samples[hop:].copy()
-        offset += hop
+        carry = samples[_AUDIO_HOP:].copy()
+        offset = next_sample
 
 
 @dataclass
 class _FileProgress:
     item: DiscoveredFile
     phases: tuple[str, ...]
-    # Per-phase next source index; -1 marks a completed phase. PDF indices are page-based.
+    # Next source index per phase (-1 when complete). Streaming audio counts audible
+    # windows here for first-share scheduling and checkpoints its timeline in audio_sample.
     cursor: dict[str, int]
     reset: bool
 
@@ -936,6 +942,13 @@ def run_watch_slice(
             probe="audio_probe", path=item.path,
         )
 
+    def _stream_audio_input(
+        work: _FileProgress, win: media_v2.AudioWindow, next_sample: int, sets_scale: int,
+    ) -> ChunkInput:
+        chunk = _audio_input(work.item, win, sets_scale)
+        work.cursor["audio_sample"] = next_sample  # Advance audible windows only after indexing.
+        return chunk
+
     def _work(
         work: _FileProgress, phase: str, cursor: int,
     ) -> Iterator[tuple[int, Optional[Callable[[int], ChunkInput]]]]:
@@ -1048,20 +1061,35 @@ def run_watch_slice(
                 for idx in range(cursor, len(windows)):
                     yield idx, partial(_audio_input, item, windows[idx])
                 return
-            with closing(iter(media_v2.decode_audio_pcm16k(item.path))) as blocks:
-                windows = _iter_audio_windows(blocks)
-                idx = 0
+            start_sample = work.cursor.get("audio_sample", 0)
+            legacy = cursor > 0 and "audio_sample" not in work.cursor
+            if legacy:
+                # Old cursors only count audible windows. Replay the last committed
+                # window to recover its lookahead/EOF without decoding the silent prefix.
+                last = store._conn.execute(
+                    "SELECT loc_start FROM chunks WHERE file_id = (SELECT id FROM files WHERE path = ?) "
+                    "AND centering_bucket = 'audio' ORDER BY chunk_index DESC LIMIT 1",
+                    (str(item.path),),
+                ).fetchone()
+                assert last is not None  # The cursor and its audio occurrences were saved atomically.
+                start_sample = round(last[0] * _AUDIO_RATE)
+            with closing(iter(media_v2.decode_audio_pcm16k(item.path, start_sample=start_sample))) as blocks:
+                windows = _iter_audio_windows(blocks, start_sample=start_sample)
+                idx = cursor
                 while True:
                     if _phase_expired() or not _ready(wait_for_cpu=False):
                         raise _SlicePaused
                     try:
-                        win = _extract(item.path, lambda _: next(windows))
+                        next_sample, win = _extract(item.path, lambda _: next(windows))
                     except StopIteration:
                         break
-                    if win is not None:
-                        if idx >= cursor:
-                            yield idx, partial(_audio_input, item, win)
-                        idx += 1
+                    if legacy or win is None:
+                        work.cursor["audio_sample"] = next_sample
+                        legacy = False
+                        continue
+
+                    yield idx, partial(_stream_audio_input, work, win, next_sample)
+                    idx += 1
 
     def _save(work: _FileProgress, chunks: list[ChunkInput]) -> None:
         item = work.item
@@ -1106,6 +1134,7 @@ def run_watch_slice(
         """Return False on a pause, after closing extraction and saving progress."""
         item = work.item
         start = work.cursor.get(phase, 0)
+        start_sample = work.cursor.get("audio_sample")
         cursor = start
         chunks = []
         paused = False
@@ -1131,7 +1160,12 @@ def run_watch_slice(
             failed.add(item.path)
         finally:
             probe_cache.clear()
-        if cursor != start or chunks:
+        if phase == "audio":
+            if work.cursor.get("audio_sample") == -1:
+                cursor = -1  # EOF confirmed, even if no time remains to pull the generator again.
+            if cursor == -1 or (audio_decoder is not None and cursor != start):
+                work.cursor.pop("audio_sample", None)
+        if cursor != start or chunks or work.cursor.get("audio_sample") != start_sample:
             work.cursor[phase] = cursor
             _save(work, chunks)
         return not paused

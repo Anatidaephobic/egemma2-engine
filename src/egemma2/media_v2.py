@@ -6,6 +6,7 @@ builders describe model inputs; they do not load images or invoke the model.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import posixpath
@@ -21,7 +22,7 @@ from html import unescape
 from html.parser import HTMLParser
 from itertools import islice
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
@@ -253,29 +254,57 @@ def slice_audio_windows(
     return windows
 
 
-def decode_audio_pcm16k(path: PathLike, *, ffmpeg_bin: str = "ffmpeg") -> Iterator[np.ndarray]:
+def _audio_stream_offset(source: BinaryIO) -> float:
+    """Translate a selected stream's PCM origin to FFmpeg's container-relative seek time."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-protocol_whitelist", "fd,pipe", "-select_streams", "a:0",
+             "-show_entries", "stream=start_time:format=start_time", "-of", "json", "fd:"],
+            stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=5,
+        )
+        info = json.loads(result.stdout)
+        offset = float(info["streams"][0]["start_time"]) - float(info["format"]["start_time"])
+        return offset if math.isfinite(offset) else 0.0
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, IndexError):
+        return 0.0  # ffprobe is optional for audio files; some formats lack start times.
+    finally:
+        source.seek(0)
+
+
+def decode_audio_pcm16k(path: PathLike, *, ffmpeg_bin: str = "ffmpeg", start_sample: int = 0) -> Iterator[np.ndarray]:
     """Yield up to one second at a time of mono float32 PCM at 16 kHz.
 
-    Use FFmpeg's seekable stdin descriptor (the `fd` protocol), including for
-    container formats that need seeks. Close the iterator if stopping early.
+    Seek on FFmpeg's local stdin descriptor (`fd`), with up to one second of
+    preroll for resampling at a nonzero start. Close the iterator if stopping early.
     """
     path = _local_file(path)
-    command = [ffmpeg_bin, "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "fd,pipe",
-               "-i", "fd:", "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"]
-    with path.open("rb") as source, subprocess.Popen(
-        command, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-    ) as process:
-        assert process.stdout is not None
-        try:
-            while pcm := process.stdout.read(16000 * 4):
-                if len(pcm) % 4:
-                    raise RuntimeError(f"ffmpeg emitted a partial float32 sample: {path}")
-                yield np.frombuffer(pcm, dtype="<f4").astype(np.float32, copy=False)
-            if code := process.wait():
-                raise RuntimeError(f"ffmpeg failed decoding audio (exit {code}): {path}")
-        finally:
-            if process.poll() is None:
-                process.kill()
+    if start_sample < 0:
+        raise ValueError("audio start_sample must be non-negative")
+    seek_sample = max(0, start_sample - 16000)
+    discard_bytes = (start_sample - seek_sample) * 4
+    command = [ffmpeg_bin, "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "fd,pipe"]
+    with path.open("rb") as source:
+        if seek_sample:
+            seek_time = seek_sample / 16000 + _audio_stream_offset(source)
+            command += ["-ss", f"{seek_time:.6f}"]
+        command += ["-i", "fd:", "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"]
+        with subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+            assert process.stdout is not None
+            try:
+                while pcm := process.stdout.read(16000 * 4):
+                    if len(pcm) % 4:
+                        raise RuntimeError(f"ffmpeg emitted a partial float32 sample: {path}")
+                    if discard_bytes:
+                        skipped = min(discard_bytes, len(pcm))
+                        pcm = pcm[skipped:]
+                        discard_bytes -= skipped
+                    if pcm:
+                        yield np.frombuffer(pcm, dtype="<f4").astype(np.float32, copy=False)
+                if code := process.wait():
+                    raise RuntimeError(f"ffmpeg failed decoding audio (exit {code}): {path}")
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
 
 _SCREENSHOT_XATTR = "com.apple.metadata:kMDItemIsScreenCapture"

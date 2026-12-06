@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import subprocess
 import sys
 import wave
 from pathlib import Path
@@ -177,6 +178,39 @@ def test_stream_decode_resamples_and_downmixes(tmp_path):
     path.write_text("not audio", encoding="utf-8")
     with pytest.raises(RuntimeError, match="ffmpeg"):
         list(media.decode_audio_pcm16k(path))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg CLI not installed")
+@pytest.mark.parametrize("rate", [16000, 44100])
+def test_stream_decode_seek_matches_uninterrupted_pcm(tmp_path, rate):
+    path = tmp_path / "seek.wav"
+    samples = (np.arange(5 * rate) % 1021).astype("<i2")
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        out.writeframes(samples.tobytes())
+    start = 3 * 16000
+    full = np.concatenate(list(media.decode_audio_pcm16k(path)))
+    resumed = np.concatenate(list(media.decode_audio_pcm16k(path, start_sample=start)))
+    np.testing.assert_array_equal(resumed, full[start:])
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg tools not installed")
+def test_stream_decode_seek_uses_audio_stream_origin(tmp_path):
+    wav = tmp_path / "soundtrack.wav"
+    rate = 16000
+    with wave.open(str(wav), "wb") as out:
+        out.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        out.writeframes((np.arange(5 * rate) % 1021).astype("<i2").tobytes())
+    video = tmp_path / "delayed.mkv"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=16x16:rate=1:duration=8",
+         "-itsoffset", "3", "-i", str(wav), "-c:v", "ffv1", "-c:a", "pcm_s16le", str(video)],
+        check=True,
+    )
+    start = 3 * rate
+    full = np.concatenate(list(media.decode_audio_pcm16k(video)))
+    resumed = np.concatenate(list(media.decode_audio_pcm16k(video, start_sample=start)))
+    np.testing.assert_array_equal(resumed, full[start:])
 
 
 @pytest.mark.parametrize("func", [media.extract_docx_text, media.extract_pptx_slides,
