@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, Optional, Sequence, Union
@@ -418,6 +419,51 @@ def resolve_local_model_path(model_id: str) -> Path:
     return get_model_path(model_id)
 
 
+def _gather_vision_position_embeddings(
+    table: mx.array, patch_positions: mx.array, padding_positions: mx.array,
+) -> mx.array:
+    """Look up each axis of the position table without a dense one-hot matmul."""
+    size = table.shape[1]
+    valid = (patch_positions >= 0) & (patch_positions < size)
+    indices = mx.clip(patch_positions, 0, size - 1)
+    selected = table[mx.arange(2), indices]
+    # The one-hot lookup contributes zero for out-of-range indices, including -1 padding.
+    per_axis = mx.where(valid[..., None], selected, 0.0)
+    return mx.where(padding_positions[..., None], 0.0, per_axis.sum(axis=-2))
+
+
+class _CheckpointedVisionEncoder(nn.Module):
+    """Evaluate the original Gemma 4 vision blocks one at a time."""
+
+    def __init__(self, layers: list[nn.Module]) -> None:
+        super().__init__()
+        self.layers = layers
+
+    def __call__(self, hidden_states: mx.array, positions: mx.array, mask: mx.array) -> mx.array:
+        # Finish patch embedding before the first block, then bound the lazy graph to
+        # one block at a time. Each block still sees all patches and the original mask.
+        mx.eval(hidden_states)
+        for layer in self.layers:
+            hidden_states = layer(hidden_states, positions, mask)
+            mx.eval(hidden_states)
+        return hidden_states
+
+
+def _install_vision_memory_optimizations(tower: Any) -> None:
+    from mlx_vlm.models.gemma4.vision import VisionModel, VisionPatchEmbedder, VisionTransformerModel
+
+    # These are instance-local inference optimizations for the known upstream tower.
+    if type(tower) is not VisionModel:
+        return
+    patch_embedder = tower.patch_embedder
+    if type(patch_embedder) is VisionPatchEmbedder and patch_embedder.position_embedding_table.shape[0] == 2:
+        patch_embedder._position_embeddings = partial(
+            _gather_vision_position_embeddings, patch_embedder.position_embedding_table,
+        )
+    if type(tower.encoder) is VisionTransformerModel:
+        tower.encoder = _CheckpointedVisionEncoder(tower.encoder.layers).eval()
+
+
 class _TappedEncoderLayer(nn.Module):
     """Thin nn.Module wrapper around a TextModel layer to tap L02 mid-pass."""
 
@@ -665,6 +711,9 @@ class EmbeddingEngine:
                 model = SimpleNamespace(language_model=lm)
             else:
                 model = load_embedding_model(path, config=config)
+                vision_tower = getattr(model, "vision_tower", None)
+                if vision_tower is not None:
+                    _install_vision_memory_optimizations(vision_tower)
                 self._install_audio_probe_tap(model)
                 self._install_text_probe_tap(model)
             if mode in ("text", "text_probe_only"):

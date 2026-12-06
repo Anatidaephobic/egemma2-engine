@@ -17,9 +17,26 @@ from PIL import Image, ImageDraw
 from egemma2 import EmbeddingEngine, MultimodalItem, VectorStore
 from egemma2.audio_probe import V1_PROBE_PATH, V2_PROBE_PATH, V3_PROBE_PATH
 from egemma2.cli import main as cli_main
-from egemma2.engine import load_audio_input
+from egemma2.engine import _gather_vision_position_embeddings, load_audio_input
 from egemma2.server import create_app
 from egemma2.text_probe import DEFAULT_TEXT_LID_PROBE_PATH, DEFAULT_TEXT_ROLE_PROBE_PATH
+
+
+def test_vision_position_lookup_matches_upstream():
+    import mlx.core as mx
+    from mlx_vlm.models.gemma4.config import VisionConfig
+    from mlx_vlm.models.gemma4.vision import VisionPatchEmbedder
+
+    patch_embedder = VisionPatchEmbedder(VisionConfig(hidden_size=4, position_embedding_size=7))
+    positions = mx.array([[[0, 2], [6, 6], [-1, -1]], [[3, 4], [7, 1], [2, -1]]])
+    padding = mx.all(positions == -1, axis=-1)
+    for dtype in (mx.float32, mx.bfloat16):
+        table = (mx.arange(56).reshape(2, 7, 4) / 3 - 8).astype(dtype)
+        patch_embedder.position_embedding_table = table
+        expected = patch_embedder._position_embeddings(positions, padding)
+        actual = _gather_vision_position_embeddings(table, positions, padding)
+        assert actual.dtype == expected.dtype
+        assert mx.array_equal(actual, expected).item()
 
 
 def _make_sunny_image(path: Path) -> Path:
