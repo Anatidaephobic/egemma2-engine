@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import shutil
+import sqlite3
 import sys
 import time
+from contextlib import closing
+from itertools import islice
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -28,19 +32,25 @@ from .engine import (
     resolve_model_id,
 )
 from .store import DEFAULT_DB_PATH, VectorStore, discover_files, file_sha256
+from .store_v2 import DEFAULT_DB_V2_PATH, VALID_CENTERING_BUCKETS, StoreV2
 
 
-def _add_common_model_args(parser: argparse.ArgumentParser) -> None:
+def _add_common_model_args(parser: argparse.ArgumentParser, *, indexing: bool = False) -> None:
+    model_default = f"Default: {DEFAULT_MODEL_ID}"
+    dim_default = f"Default: {NATIVE_DIM}"
+    if indexing:
+        model_default += " (or existing model for --deep)"
+        dim_default += " (existing dimension or 256 for --deep)"
     parser.add_argument(
         "--model",
-        default=DEFAULT_MODEL_ID,
-        help=f"HF model ID, local path, or alias ({', '.join(MODEL_ALIASES)}). Default: {DEFAULT_MODEL_ID}",
+        default=None if indexing else DEFAULT_MODEL_ID,
+        help=f"HF model ID, local path, or alias ({', '.join(MODEL_ALIASES)}). {model_default}",
     )
     parser.add_argument(
         "--dim",
         type=int,
-        default=NATIVE_DIM,
-        help=f"Matryoshka output dimension (recommended: {', '.join(map(str, MRL_DIMS))}). Default: {NATIVE_DIM}",
+        default=None if indexing else NATIVE_DIM,
+        help=f"Matryoshka output dimension (recommended: {', '.join(map(str, MRL_DIMS))}). {dim_default}",
     )
 
 
@@ -91,6 +101,29 @@ def _cmd_pull(args: argparse.Namespace) -> int:
     return 0
 
 
+def _index_version(db_path: Path) -> Optional[int]:
+    """Recognize an index before invoking either store's schema-creating constructor."""
+    if not db_path.exists():
+        return None
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as conn:
+        tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+    if {"meta", "files", "chunks", "vectors", "fts", "directories", "contexts"} <= tables:
+        return 2
+    if {"meta", "items"} <= tables:
+        return 1
+    if not tables:
+        return None
+    raise ValueError(f"Not an egemma2 index: {db_path}")
+
+
+def _index_stats(db_path: Path) -> Optional[dict[str, Any]]:
+    version = _index_version(db_path)
+    if version is None:
+        return None
+    with (StoreV2 if version == 2 else VectorStore)(db_path) as store:
+        return store.stats()
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     import mlx.core as mx
 
@@ -113,11 +146,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
         else 0.0
     )
 
-    db_path = Path(args.db).expanduser().resolve()
-    index_stats = None
-    if db_path.exists():
-        with VectorStore(db_path) as store:
-            index_stats = store.stats()
+    if args.db is None:
+        index_stats = _index_stats(DEFAULT_DB_PATH.resolve())
+        index_v2_stats = _index_stats(DEFAULT_DB_V2_PATH.resolve())
+    else:
+        index_stats = _index_stats(Path(args.db).expanduser().resolve())
+        index_v2_stats = index_stats if index_stats and "schema_version" in index_stats else None
 
     payload = {
         "engine": "egemma2-engine",
@@ -137,8 +171,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
             "all": "Full multimodal: text, code, image, video, audio (~1.23 GB RAM in 8-bit)",
         },
         "tasks": sorted(TASK_PROMPTS.keys()),
-        "index": index_stats,
+        "index": index_stats if index_stats is not None else index_v2_stats,
     }
+    if index_v2_stats is not None:
+        payload["index_v2"] = index_v2_stats
     print(json.dumps(payload, indent=2))
     return 0
 
@@ -349,6 +385,19 @@ def _cmd_similarity(args: argparse.Namespace) -> int:
 
 
 def _cmd_index(args: argparse.Namespace) -> int:
+    default_db = DEFAULT_DB_V2_PATH if args.deep else DEFAULT_DB_PATH
+    db_path = Path(args.db or default_db).expanduser().resolve()
+    version = _index_version(db_path)
+    if args.deep:
+        if version == 1:
+            raise ValueError(f"--deep cannot write to the v0.1 index at {db_path}; use a separate --db.")
+        return _cmd_index_deep(args, db_path, existing=version == 2)
+    if version == 2:
+        raise ValueError(f"Use --deep to index into the v0.2 database at {db_path}.")
+    if args.scope is not None:
+        raise ValueError("--scope requires --deep.")
+
+    dim = args.dim if args.dim is not None else NATIVE_DIM
     mod_filter = (
         {m.strip().lower() for m in args.modalities.split(",") if m.strip()}
         if args.modalities
@@ -366,8 +415,8 @@ def _cmd_index(args: argparse.Namespace) -> int:
     model_id = resolve_model_id(args.model)
 
     # Determine minimal modality mode required for files that actually need embedding
-    with VectorStore(args.db) as store:
-        store.ensure_compatible(model_id, args.dim)
+    with VectorStore(db_path) as store:
+        store.ensure_compatible(model_id, dim)
 
         to_embed: list[tuple[Path, str, str]] = []
         skipped = 0
@@ -403,7 +452,7 @@ def _cmd_index(args: argparse.Namespace) -> int:
                 try:
                     vec, detected_mod, preview = engine.embed_file(
                         path,
-                        dim=args.dim,
+                        dim=dim,
                         max_soft_tokens=args.max_soft_tokens,
                         fps=args.fps,
                         max_frames=args.max_frames,
@@ -430,7 +479,7 @@ def _cmd_index(args: argparse.Namespace) -> int:
                         preview=preview,
                         sha256=digest,
                         metadata=file_meta,
-                        storage_dtype=args.storage_dtype,
+                        storage_dtype=args.storage_dtype or "float32",
                     )
                     indexed += 1
                     if not args.quiet:
@@ -456,72 +505,121 @@ def _cmd_index(args: argparse.Namespace) -> int:
         return 0 if not errors else 1
 
 
-def _cmd_search(args: argparse.Namespace) -> int:
-    db_path = Path(args.db).expanduser().resolve()
-    if not db_path.exists():
-        print(f"Error: index database not found at {db_path}. Run `egemma2 index <paths>` first.", file=sys.stderr)
-        return 2
+def _cmd_index_deep(args: argparse.Namespace, db_path: Path, *, existing: bool) -> int:
+    from dataclasses import asdict
 
+    from .watch_v2 import WatchConfig, run_watch_slice
+
+    if (
+        args.modalities is not None or args.no_recursive or args.force or args.with_audio
+        or args.add_timestamps or args.max_soft_tokens is not None or args.fps != 1
+        or args.max_frames != 32 or args.storage_dtype == "float32"
+    ):
+        raise ValueError(
+            "--deep uses the v0.2 recursive, phased indexer with float16 storage; "
+            "legacy file selection, force, media and float32 options are not supported."
+        )
+    roots = tuple(dict.fromkeys(Path(path).expanduser().resolve() for path in args.paths))
+    for root in roots:
+        if not root.is_dir():
+            raise ValueError(f"--deep requires directory roots; not a directory: {root}")
+
+    meta = {}
+    if existing:
+        with StoreV2(db_path) as store:
+            meta = store.get_meta()
+    dim = args.dim if args.dim is not None else int(meta.get("dim", "256"))
+    if not 0 < dim <= NATIVE_DIM:
+        raise ValueError(f"--dim must be between 1 and {NATIVE_DIM}.")
+    config = WatchConfig(
+        roots=roots,
+        db_path=db_path,
+        state_dir=db_path.with_name(f"{db_path.name}.watch-state"),
+        scope=args.scope or "personal",
+        model_id=resolve_model_id(args.model or meta.get("model_id")),
+        dim=dim,
+        max_minutes=0,  # A foreground request is not limited to a scheduled watch slice.
+        allow_on_battery=True,
+    )
+    stats = run_watch_slice(config)
+    with StoreV2(db_path) as store:
+        print(json.dumps({**asdict(stats), **store.stats()}, indent=2))
+    if stats.held:
+        print(f"Deep indexing paused: {stats.hold_reason}. Re-run the command to resume.", file=sys.stderr)
+    return 1 if stats.held or stats.files_quarantined else 0
+
+
+def _csv_filter(value: Optional[str]) -> Optional[list[str]]:
+    return [part.strip().lower() for part in (value or "").split(",") if part.strip()] or None
+
+
+def _embed_search_query(
+    args: argparse.Namespace,
+    query_text: Optional[str],
+    *,
+    model_id: str,
+    dim: int,
+    hybrid: bool = False,
+) -> np.ndarray:
+    engine = EmbeddingEngine(model_id=model_id)
+    try:
+        if not (args.image or args.audio or args.video):
+            return engine.embed_texts([query_text or ""], task=args.task or "SearchQuery", dim=dim)[0]
+
+        item = MultimodalItem(
+            text=query_text,
+            images=[args.image] if args.image else [],
+            audio=[args.audio] if args.audio else [],
+            videos=[args.video] if args.video else [],
+            task=args.task or ("SearchQuery" if hybrid and query_text else None),
+            with_video_audio=args.with_audio,
+        )
+        video_options = {"add_timestamps": True} if hybrid and args.add_timestamps else {}
+        return engine.embed_items(
+            [item], dim=dim, max_soft_tokens=args.max_soft_tokens,
+            fps=args.fps, max_frames=args.max_frames, **video_options,
+        )[0]
+    finally:
+        engine.unload()
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    needs_v2 = args.v2 or any(value is not None for value in (args.bucket, args.format, args.scope, args.min_z))
+    if args.db is not None:
+        db_path = Path(args.db).expanduser().resolve()
+    else:
+        v2_path = DEFAULT_DB_V2_PATH.resolve()
+        db_path = v2_path if needs_v2 or v2_path.exists() else DEFAULT_DB_PATH.resolve()
+    version = _index_version(db_path)
+    if version is None:
+        raise ValueError(f"No index at {db_path}. Run `egemma2 index [--deep] <paths>` first.")
+    if needs_v2 and version != 2:
+        raise ValueError("The requested search options require a v0.2 index (created by `index --deep` or `watch`).")
+
+    query_text = " ".join(args.query)
+    if version == 2:
+        query_text = query_text.strip()
+    if not query_text and not (args.image or args.audio or args.video):
+        raise ValueError("provide a query string or --image / --audio / --video.")
+    if version == 2:
+        return _cmd_search_v2(args, db_path, query_text or None)
+    return _cmd_search_v1(args, db_path, query_text or None)
+
+
+def _cmd_search_v1(args: argparse.Namespace, db_path: Path, query_text: Optional[str]) -> int:
     with VectorStore(db_path) as store:
         meta = store.get_meta()
         model_id = args.model or meta.get("model_id") or DEFAULT_MODEL_ID
-        dim = args.dim or (int(meta["dim"]) if "dim" in meta else NATIVE_DIM)
-
-        query_text = " ".join(args.query) if args.query else None
-        has_media = bool(args.image or args.audio or args.video)
-        if not query_text and not has_media:
-            print("Error: provide a query string or --image / --audio / --video.", file=sys.stderr)
-            return 2
+        dim = args.dim or int(meta.get("dim", NATIVE_DIM))
 
         t0 = time.perf_counter()
-        engine = EmbeddingEngine(model_id=model_id)
-        try:
-            if has_media:
-                item = MultimodalItem(
-                    text=query_text,
-                    images=[args.image] if args.image else [],
-                    audio=[args.audio] if args.audio else [],
-                    videos=[args.video] if args.video else [],
-                    task=args.task,
-                    with_video_audio=args.with_audio,
-                )
-                q_vec = engine.embed_items(
-                    [item],
-                    dim=dim,
-                    max_soft_tokens=args.max_soft_tokens,
-                    fps=args.fps,
-                    max_frames=args.max_frames,
-                )[0]
-            else:
-                q_vec = engine.embed_texts(
-                    [query_text or ""],
-                    task=args.task or "SearchQuery",
-                    dim=dim,
-                )[0]
-        finally:
-            engine.unload()
-
-        mod_filter = (
-            [m.strip().lower() for m in args.modality.split(",") if m.strip()]
-            if args.modality
-            else None
-        )
-        lang_filter = (
-            [lg.strip().lower() for lg in args.lang.split(",") if lg.strip()]
-            if args.lang
-            else None
-        )
-        role_filter = (
-            [r.strip().lower() for r in args.role.split(",") if r.strip()]
-            if args.role
-            else None
-        )
+        q_vec = _embed_search_query(args, query_text, model_id=model_id, dim=dim)
         hits = store.search(
             q_vec,
             top_k=args.top_k,
-            modalities=mod_filter,
-            languages=lang_filter,
-            roles=role_filter,
+            modalities=_csv_filter(args.modality),
+            languages=_csv_filter(args.lang),
+            roles=_csv_filter(args.role),
             exclude_noise=args.exclude_noise,
             confident_only=args.confident_only,
         )
@@ -575,6 +673,152 @@ def _cmd_search(args: argparse.Namespace) -> int:
             if h.preview:
                 print(f"    {h.preview[:120]}")
         return 0
+
+
+def _context_rows(contexts: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
+    return [{"path_prefix": prefix, "description": desc} for prefix, desc in contexts]
+
+
+def _cmd_search_v2(args: argparse.Namespace, db_path: Path, query_text: Optional[str]) -> int:
+    from .ranking_v2 import WEAK_HIT_RATIO, search_v2
+
+    if args.top_k < 0:
+        raise ValueError("--top-k must be non-negative.")
+    if args.min_z is not None and not math.isfinite(args.min_z):
+        raise ValueError("--min-z must be finite.")
+    buckets = _csv_filter(args.bucket)
+    if invalid := set(buckets or ()) - VALID_CENTERING_BUCKETS:
+        raise ValueError(f"Unknown --bucket values: {', '.join(sorted(invalid))}.")
+    formats = {value.lstrip(".") for value in _csv_filter(args.format) or []}
+    scope = None if args.scope == "all" else (args.scope or "personal")
+    has_media = bool(args.image or args.audio or args.video)
+    query_mode = ("multimodal" if query_text else "media_only") if has_media else "text"
+    t0 = time.perf_counter()
+    with StoreV2(db_path) as store:
+        stats = store.stats()
+        dim = args.dim if args.dim is not None else (stats["dim"] or NATIVE_DIM)
+        model_id = resolve_model_id(args.model or stats["model_id"])
+        q_vec = None
+        if stats["vectors"] and args.top_k:
+            if stats["dim"] is not None and dim != stats["dim"]:
+                raise ValueError(f"Query dim={dim} does not match index dim={stats['dim']}.")
+            if stats["model_id"] is not None and model_id != resolve_model_id(stats["model_id"]):
+                raise ValueError(f"Query model={model_id!r} does not match index model={stats['model_id']!r}.")
+            q_vec = _embed_search_query(args, query_text, model_id=model_id, dim=dim, hybrid=True)
+
+        # Formats are file-level filters. Rank all eligible files before narrowing by
+        # format so no valid hit is cut off by top-k, without changing calibration.
+        hits = search_v2(
+            store,
+            query_text=query_text,
+            query_embedding=q_vec,
+            query_mode=query_mode,
+            modalities=buckets or _csv_filter(args.modality),
+            scope=scope,
+            top_k=stats["files"] if formats and args.top_k else args.top_k,
+            group_by_file=True,
+            min_z=args.min_z,
+            languages=_csv_filter(args.lang),
+            roles=_csv_filter(args.role),
+            exclude_noise=args.exclude_noise,
+            confident_only=args.confident_only,
+            include_contexts=not formats,
+        )
+        if formats:
+            matching = (
+                hit for hit in hits
+                if hit.kind.lower() in formats or Path(hit.file_path).suffix.lower().lstrip(".") in formats
+            )
+            hits = list(islice(matching, args.top_k))
+
+        rows = []
+        top_score = hits[0].score if hits else 0.0
+        for rank, hit in enumerate(hits, start=1):
+            contexts = store.get_contexts_for_path(hit.file_path) if formats else hit.contexts
+            weak = top_score > 0 and hit.score < WEAK_HIT_RATIO * top_score if formats else hit.weak
+            rows.append({
+                "rank": rank,
+                "file_path": hit.file_path,
+                "scope": hit.scope,
+                "kind": hit.kind,
+                "centering_bucket": hit.centering_bucket,
+                "score": round(hit.score, 6),
+                "z": round(hit.z, 6),
+                "z_dir": round(hit.z_dir, 6),
+                "z_eff": round(hit.z_eff, 6),
+                "cov": round(hit.cov, 6),
+                "weak": weak,
+                "chunk_index": hit.chunk_index,
+                "loc_start": hit.loc_start,
+                "loc_end": hit.loc_end,
+                "preview": hit.preview,
+                "contexts": _context_rows(contexts),
+                "matched_terms": list(hit.matched_terms),
+                "is_lookup": hit.is_lookup,
+                "metadata": hit.metadata,
+            })
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    if args.json:
+        print(json.dumps({"elapsed_ms": elapsed_ms, "dim": dim, "hits": rows}, indent=2))
+    elif not rows:
+        print("No matching items found.")
+    else:
+        print(f"Top {len(rows)} matches ({elapsed_ms} ms, dim={dim}):\n")
+        for row in rows:
+            locations = ""
+            if row["loc_start"] is not None:
+                locations = f" [{row['loc_start']:g}]"
+                if row["loc_end"] is not None and row["loc_end"] != row["loc_start"]:
+                    locations = f" [{row['loc_start']:g}–{row['loc_end']:g}]"
+            weak = " (weak)" if row["weak"] else ""
+            print(f"{row['rank']:2d}. [{row['score']:+.4f}] ({row['centering_bucket']}) {row['file_path']}{locations}{weak}")
+            if row["preview"]:
+                print(f"    {row['preview']}")
+            for context in row["contexts"]:
+                print(f"    Context ({context['path_prefix']}): {context['description']}")
+    return 0
+
+
+def _cmd_context(args: argparse.Namespace) -> int:
+    db_path = Path(args.db).expanduser().resolve()
+    version = _index_version(db_path)
+    if version == 1:
+        raise ValueError(f"Context annotations require a v0.2 index; use a different --db than {db_path}.")
+    action = args.context_command
+    if action == "list":
+        contexts = []
+        if version == 2:
+            with StoreV2(db_path) as store:
+                contexts = store.list_contexts()
+        if args.json:
+            print(json.dumps({"contexts": _context_rows(contexts)}, indent=2))
+        elif contexts:
+            for prefix, desc in contexts:
+                print(f"{prefix}\t{desc}")
+        else:
+            print("No context annotations.")
+        return 0
+
+    if not args.path.strip():
+        raise ValueError("Context path cannot be blank.")
+    prefix = Path(args.path).expanduser().resolve()
+    if action == "add":
+        description = " ".join(args.description).strip()
+        if not description:
+            raise ValueError("Context description cannot be blank.")
+        with StoreV2(db_path) as store:
+            store.set_context(prefix, description)
+        print(f"Context saved for {prefix}")
+        return 0
+
+    if version == 2:
+        with StoreV2(db_path) as store:
+            if store.delete_context(prefix):
+                print(f"Context removed for {prefix}")
+                return 0
+    print(f"No context annotation for {prefix}", file=sys.stderr)
+    return 1
 
 
 def _cmd_probe_audio(args: argparse.Namespace) -> int:
@@ -722,6 +966,99 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from .mcp_server import Egemma2MCPServer
+
+    server = Egemma2MCPServer(
+        db_path=args.db,
+        model_id=args.model,
+        dim=args.dim,
+        idle_timeout=args.idle_timeout,
+    )
+    return server.serve_stdio()
+
+
+def _cmd_watch(args: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from .watch_v2 import WatchConfig, preview_watch, run_watch_slice
+
+    roots = tuple(Path(p).expanduser().absolute() for p in (args.paths or [str(Path.home() / "Documents")]))
+    db_path = Path(args.db).expanduser().resolve()
+    state_dir = Path(args.state_dir).expanduser().resolve()
+
+    if args.setup:
+        from .macos_helper import build_setup_plan, compile_helper_app
+
+        plan = build_setup_plan(watch_paths=list(roots), db_path=db_path)
+        if not args.dry_run:
+            compiled = compile_helper_app(Path(plan["app_dir"]))
+            plan["compiled_binary"] = str(compiled)
+        if args.json:
+            print(json.dumps(plan, indent=2, default=str))
+        else:
+            print(f"Egemma2Helper setup plan (dry_run={args.dry_run}): app={plan.get('app_dir')}")
+        return 0
+
+    config = WatchConfig(
+        roots=roots,
+        db_path=db_path,
+        state_dir=state_dir,
+        scope=args.scope,
+        model_id=resolve_model_id(args.model),
+        dim=int(args.dim),
+        max_minutes=float(args.max_minutes),
+        allow_on_battery=bool(args.on_battery),
+    )
+
+    def discovery(stats):
+        return (
+            f"roots complete={stats.roots_complete}, partial={stats.roots_partial}, skipped={stats.roots_skipped}, "
+            f"queued={stats.discovery_queue_depth}, discovery={stats.discovery_seconds:.1f}s"
+        )
+
+    if args.dry_run:
+        stats = preview_watch(config)
+        if args.json:
+            print(json.dumps({
+                **asdict(stats),
+                "dry_run": True,
+                "roots": [str(r) for r in roots],
+                "db_path": str(db_path),
+                "state_dir": str(state_dir),
+                "scope": args.scope,
+                "model_id": config.model_id,
+                "dim": config.dim,
+                "max_minutes": config.max_minutes,
+                "allow_on_battery": config.allow_on_battery,
+                "files_discovered": stats.files_scanned,
+                "skipped_dataless": stats.discovery_skips.get("dataless", 0),
+                "skipped_datasets": stats.discovery_skips.get("dataset", 0),
+            }, indent=2))
+        else:
+            print(f"Dry run: {stats.files_scanned} files discovered; {discovery(stats)}, "
+                  f"timed_out={stats.timed_out_slice}, skips={stats.discovery_skips}.")
+        return 0
+
+    def report_cpu_wait() -> None:
+        print("Watch paused: Mac is busy. Checking again before the slice deadline.", file=sys.stderr, flush=True)
+
+    stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait)
+    if args.json:
+        print(json.dumps(asdict(stats), indent=2))
+    else:
+        if stats.cpu_wait_timed_out:
+            print("Watch deferred: Mac stayed busy until the slice deadline. Any progress is saved for the next run.")
+        print(
+            f"Watch slice finished: phases={stats.phase_order}, scanned={stats.files_scanned}, "
+            f"moved={stats.files_moved}, pass1={stats.chunks_embedded_pass1}, "
+            f"reused={stats.chunks_reused_dedup}, pass2={stats.chunks_backfilled_pass2}, "
+            f"held={stats.held}, timed_out={stats.timed_out_slice}, cpu_wait={stats.cpu_wait_seconds:.1f}s; "
+            f"{discovery(stats)}, skips={stats.discovery_skips}"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="egemma2",
@@ -737,7 +1074,7 @@ def build_parser() -> argparse.ArgumentParser:
     # info
     p_info = sub.add_parser("info", help="Show hardware backend, cached model status, and index stats.")
     p_info.add_argument("--model", default=DEFAULT_MODEL_ID)
-    p_info.add_argument("--db", default=str(DEFAULT_DB_PATH))
+    p_info.add_argument("--db", help="Report only this SQLite index (default: inspect both default paths).")
     p_info.set_defaults(func=_cmd_info)
 
     # embed
@@ -775,29 +1112,37 @@ def build_parser() -> argparse.ArgumentParser:
 
     # index
     p_idx = sub.add_parser("index", help="Index local files/folders (text, code, image, audio, video) into SQLite.")
-    _add_common_model_args(p_idx)
+    _add_common_model_args(p_idx, indexing=True)
     _add_media_args(p_idx)
-    p_idx.add_argument("paths", nargs="+", help="Files or directories to index.")
-    p_idx.add_argument("--db", default=str(DEFAULT_DB_PATH), help=f"SQLite index path (default: {DEFAULT_DB_PATH}).")
-    p_idx.add_argument("--modalities", default=None, help="Comma-separated filter: text,code,image,audio,video.")
-    p_idx.add_argument("--storage-dtype", choices=["float32", "float16"], default="float32", help="Vector storage dtype in SQLite.")
+    p_idx.add_argument("paths", nargs="+", help="Files or directories to index (directories only with --deep).")
+    p_idx.add_argument("--deep", action="store_true", help="Use v0.2 structural/FastCDC chunking and phased indexing.")
+    p_idx.add_argument("--scope", choices=["personal", "code"], help="Indexing scope for --deep (default: personal).")
+    p_idx.add_argument("--db", help=f"SQLite index path (default: {DEFAULT_DB_PATH}; with --deep: {DEFAULT_DB_V2_PATH}).")
+    p_idx.add_argument("--modalities", default=None, help="Comma-separated v0.1 filter: text,code,image,audio,video.")
+    p_idx.add_argument("--storage-dtype", choices=["float32", "float16"], help="Vector dtype (default: float32 for v0.1; float16 for --deep).")
     p_idx.add_argument("--no-recursive", action="store_true", help="Do not recurse into subdirectories.")
     p_idx.add_argument("--force", action="store_true", help="Re-embed files even if SHA-256 hash is unchanged.")
     p_idx.add_argument("--quiet", action="store_true", help="Suppress per-file progress output.")
     p_idx.set_defaults(func=_cmd_index)
 
     # search
-    p_search = sub.add_parser("search", help="Cross-modal semantic search over a local SQLite index.")
+    p_search = sub.add_parser("search", help="Search a local SQLite index (hybrid lexical and semantic with v0.2).")
     _add_media_args(p_search)
     p_search.add_argument("query", nargs="*", help="Text search query.")
     p_search.add_argument("--image", default=None, help="Query by image file.")
     p_search.add_argument("--audio", default=None, help="Query by audio file.")
     p_search.add_argument("--video", default=None, help="Query by video file.")
-    p_search.add_argument("--db", default=str(DEFAULT_DB_PATH), help=f"SQLite index path (default: {DEFAULT_DB_PATH}).")
-    p_search.add_argument("--model", default=None, help="Override model ID (defaults to index metadata).")
-    p_search.add_argument("--dim", type=int, default=None, help="Override dim (defaults to index metadata).")
+    p_search.add_argument("--db", help="SQLite index path (default: use the v0.2 index if present, otherwise v0.1).")
+    p_search.add_argument("--v2", action="store_true", help="Require a v0.2 index instead of falling back to v0.1.")
+    p_search.add_argument("--model", default=None, help="Query model ID (defaults to index metadata).")
+    p_search.add_argument("--dim", type=int, default=None, help="Query dimension (defaults to index metadata).")
     p_search.add_argument("--task", default=None, help="Task prefix for text query (default: SearchQuery).")
-    p_search.add_argument("--modality", default=None, help="Filter hits by modality (comma-separated).")
+    modality = p_search.add_mutually_exclusive_group()
+    modality.add_argument("--modality", help="Filter hits by modality (comma-separated).")
+    modality.add_argument("--bucket", help=f"v0.2 chunk buckets (comma-separated): {', '.join(sorted(VALID_CENTERING_BUCKETS))}.")
+    p_search.add_argument("--format", help="v0.2 file kinds or extensions (comma-separated, e.g. pdf,md).")
+    p_search.add_argument("--scope", choices=["personal", "code", "all"], help="v0.2 search scope (default: personal).")
+    p_search.add_argument("--min-z", type=float, help="v0.2 semantic qualification threshold (default: 2.0; 0 disables the gate).")
     p_search.add_argument("--lang", default=None, help="Filter hits by written/spoken language (comma-separated, e.g. pt,en).")
     p_search.add_argument("--role", default=None, help="Filter text hits by content role (comma-separated, e.g. prose,source_code).")
     p_search.add_argument("--exclude-noise", action="store_true", help="Exclude text noise/empty and audio non_speech/silence hits.")
@@ -805,6 +1150,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("-k", "--top-k", type=int, default=10, help="Number of results (default: 10).")
     p_search.add_argument("--json", action="store_true", help="Emit JSON results.")
     p_search.set_defaults(func=_cmd_search)
+
+    # context
+    p_context = sub.add_parser("context", help="Manage v0.2 path-prefix annotations.")
+    p_context.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
+    context_sub = p_context.add_subparsers(dest="context_command", required=True)
+    p_add = context_sub.add_parser("add", help="Add or update a path annotation.")
+    p_add.add_argument("path", help="Path prefix to annotate (usually a directory).")
+    p_add.add_argument("description", nargs="+", help="Description inherited by hits under this path.")
+    p_list = context_sub.add_parser("list", help="List all path annotations.")
+    p_list.add_argument("--json", action="store_true", help="Emit JSON annotations.")
+    p_rm = context_sub.add_parser("rm", help="Remove the annotation for an exact path prefix.")
+    p_rm.add_argument("path", help="Path prefix to remove.")
+    for action in (p_add, p_list, p_rm):
+        action.add_argument("--db", default=argparse.SUPPRESS, help="Override the v0.2 SQLite index path.")
+    p_context.set_defaults(func=_cmd_context)
 
     # probe-audio
     p_probe = sub.add_parser(
@@ -857,13 +1217,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--log-level", default="info")
     p_srv.set_defaults(func=_cmd_serve)
 
+    # mcp
+    p_mcp = sub.add_parser("mcp", help="Start a read-only stdio MCP server (search, get_context) over the v0.2 store.")
+    p_mcp.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
+    p_mcp.add_argument("--model", default=None, help="Override model ID (defaults to index metadata or default model).")
+    p_mcp.add_argument("--dim", type=int, default=None, help="Override dim (defaults to index metadata or native dim).")
+    p_mcp.add_argument("--idle-timeout", type=int, default=300, help="Seconds of inactivity before unloading weights from RAM (0=never). Default: 300.")
+    p_mcp.set_defaults(func=_cmd_mcp)
+
+    # watch
+    default_watch_state = Path.home() / ".local" / "share" / "egemma2" / "watch_state"
+    p_watch = sub.add_parser("watch", help="Run a throttled three-phase, two-pass v0.2 background indexing slice.")
+    p_watch.add_argument("paths", nargs="*", default=[str(Path.home() / "Documents")], help="Root directory/directories to scan.")
+    p_watch.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
+    p_watch.add_argument("--state-dir", default=str(default_watch_state), help="Quarantine & extraction journal directory.")
+    p_watch.add_argument("--scope", choices=["personal", "code"], default="personal", help="Indexing scope (default: personal).")
+    p_watch.add_argument("--model", default=DEFAULT_MODEL_ID, help=f"HF model ID or alias. Default: {DEFAULT_MODEL_ID}")
+    p_watch.add_argument("--dim", type=int, default=256, help="Matryoshka embedding dimension (default: 256).")
+    p_watch.add_argument(
+        "--max-minutes", type=float, default=10.0,
+        help="Work-slice wall-clock cap including CPU waits (default: 10.0; 0 disables the cap and CPU retries).",
+    )
+    p_watch.add_argument("--on-battery", action="store_true", help="Allow indexing while running on battery power.")
+    p_watch.add_argument("--setup", action="store_true", help="Generate/compile Egemma2Helper.app and LaunchAgent setup.")
+    p_watch.add_argument("--dry-run", action="store_true", help="Print plan or scan counts without mutating index or host.")
+    p_watch.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_watch.set_defaults(func=_cmd_watch)
+
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (ValueError, sqlite3.Error) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Ultralight native Apple Silicon (MLX) multimodal embeddings engine powered by EmbeddingGemma 2."""
+"""Public SDK for EmbeddingGemma 2 on Apple Silicon (MLX)."""
 
 from .audio_probe import (
     DEFAULT_PROBE_PATH,
@@ -9,6 +9,7 @@ from .audio_probe import (
     get_audio_probe,
     trim_silence_and_chunk,
 )
+from .chunking_v2 import TextChunk, chunk_text
 from .engine import (
     DEFAULT_MODEL_ID,
     MODEL_ALIASES,
@@ -22,7 +23,18 @@ from .engine import (
     resolve_model_id,
     truncate_and_normalize,
 )
+from .mcp_server import Egemma2MCPServer
+from .ranking_v2 import HybridSearchHit, search_v2
 from .store import DEFAULT_DB_PATH, SearchHit, VectorStore, classify_file, discover_files
+from .store_v2 import (
+    DEFAULT_DB_V2_PATH,
+    ChunkInput,
+    ChunkRecord,
+    DirectoryRecord,
+    FileRecord,
+    ScanHit,
+    StoreV2,
+)
 from .text_probe import (
     BAYESIAN_PRIOR_TOKENS,
     DEFAULT_TEXT_LID_PROBE_PATH,
@@ -39,15 +51,19 @@ from .text_probe import (
     get_text_role_probe,
     normalize_text_nfc,
 )
+from .watch_v2 import WatchConfig, WatchStats, run_watch_slice
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "AudioLabel",
     "AudioLinearProbe",
     "AudioProbeResult",
     "BAYESIAN_PRIOR_TOKENS",
+    "ChunkInput",
+    "ChunkRecord",
     "DEFAULT_DB_PATH",
+    "DEFAULT_DB_V2_PATH",
     "DEFAULT_MODEL_ID",
     "DEFAULT_PROBE_PATH",
     "DEFAULT_TEXT_LID_PROBE_PATH",
@@ -59,16 +75,26 @@ __all__ = [
     "TASK_PROMPTS",
     "TEXT_LID_CLASSES",
     "TEXT_ROLE_CLASSES",
+    "DirectoryRecord",
+    "Egemma2MCPServer",
     "EmbeddingEngine",
+    "FileRecord",
+    "HybridSearchHit",
     "ModalityMode",
     "MultimodalItem",
+    "ScanHit",
     "SearchHit",
+    "StoreV2",
+    "TextChunk",
     "TextLabel",
     "TextLinearProbe",
     "TextProbeResult",
     "VectorStore",
+    "WatchConfig",
+    "WatchStats",
     "apply_social_wrapper_mask",
     "bayesian_shrink_probabilities",
+    "chunk_text",
     "classify_file",
     "discover_files",
     "find_social_wrapper_spans",
@@ -78,6 +104,8 @@ __all__ = [
     "get_text_role_probe",
     "normalize_text_nfc",
     "resolve_model_id",
+    "run_watch_slice",
+    "search_v2",
     "trim_silence_and_chunk",
     "truncate_and_normalize",
 ]

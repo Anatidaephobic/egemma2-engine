@@ -19,6 +19,7 @@ from .engine import (
     ModalityMode,
     MultimodalItem,
 )
+from .watch_v2 import InteractiveGPUGate
 
 
 class OpenAIEmbeddingRequest(BaseModel):
@@ -130,6 +131,7 @@ def create_app(
     preload: bool = False,
     idle_timeout: int = 300,
     auto_upgrade: bool = True,
+    gpu_gate: Optional[InteractiveGPUGate] = None,
 ) -> FastAPI:
     """Create the FastAPI app for local EmbeddingGemma 2 inference."""
     engine = EmbeddingEngine(
@@ -137,6 +139,7 @@ def create_app(
         mode=mode if preload else None,
         auto_upgrade=auto_upgrade,
     )
+    gate = gpu_gate or InteractiveGPUGate()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -172,6 +175,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.engine = engine
+    app.state.gpu_gate = gate
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -208,28 +212,29 @@ def create_app(
             raise HTTPException(status_code=400, detail="`input` must not be empty.")
 
         try:
-            if all(isinstance(x, str) for x in raw_inputs):
-                vecs = await asyncio.to_thread(
-                    engine.embed_texts,
-                    raw_inputs,  # type: ignore[arg-type]
-                    task=req.task,
-                    titles=req.titles,
-                    dim=req.dimensions,
-                )
-            else:
-                items = [
-                    _parse_openai_item(
-                        raw,
-                        default_task=req.task,
-                        title=req.titles[i] if req.titles and i < len(req.titles) else None,
+            with gate.interactive():
+                if all(isinstance(x, str) for x in raw_inputs):
+                    vecs = await asyncio.to_thread(
+                        engine.embed_texts,
+                        raw_inputs,  # type: ignore[arg-type]
+                        task=req.task,
+                        titles=req.titles,
+                        dim=req.dimensions,
                     )
-                    for i, raw in enumerate(raw_inputs)
-                ]
-                vecs = await asyncio.to_thread(
-                    engine.embed_items,
-                    items,
-                    dim=req.dimensions,
-                )
+                else:
+                    items = [
+                        _parse_openai_item(
+                            raw,
+                            default_task=req.task,
+                            title=req.titles[i] if req.titles and i < len(req.titles) else None,
+                        )
+                        for i, raw in enumerate(raw_inputs)
+                    ]
+                    vecs = await asyncio.to_thread(
+                        engine.embed_items,
+                        items,
+                        dim=req.dimensions,
+                    )
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
@@ -272,15 +277,16 @@ def create_app(
             for it in req.items
         ]
         try:
-            vecs = await asyncio.to_thread(
-                engine.embed_items,
-                items,
-                dim=req.dimensions,
-                max_soft_tokens=req.max_soft_tokens,
-                fps=req.fps,
-                max_frames=req.max_frames,
-                add_timestamps=req.add_timestamps,
-            )
+            with gate.interactive():
+                vecs = await asyncio.to_thread(
+                    engine.embed_items,
+                    items,
+                    dim=req.dimensions,
+                    max_soft_tokens=req.max_soft_tokens,
+                    fps=req.fps,
+                    max_frames=req.max_frames,
+                    add_timestamps=req.add_timestamps,
+                )
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
@@ -322,11 +328,12 @@ def create_app(
         if not sources:
             raise HTTPException(status_code=400, detail="`audio` must not be empty.")
         try:
-            probes = await asyncio.to_thread(
-                engine.classify_audio,
-                sources,
-                en_threshold=req.en_threshold,
-            )
+            with gate.interactive():
+                probes = await asyncio.to_thread(
+                    engine.classify_audio,
+                    sources,
+                    en_threshold=req.en_threshold,
+                )
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
@@ -348,11 +355,12 @@ def create_app(
         if not texts:
             raise HTTPException(status_code=400, detail="`text` must not be empty.")
         try:
-            probes = await asyncio.to_thread(
-                engine.classify_text,
-                texts,
-                en_threshold=req.en_threshold,
-            )
+            with gate.interactive():
+                probes = await asyncio.to_thread(
+                    engine.classify_text,
+                    texts,
+                    en_threshold=req.en_threshold,
+                )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:

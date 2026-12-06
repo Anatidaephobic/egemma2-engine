@@ -1,0 +1,1156 @@
+"""Weight-free unit tests for watch_v2 three-phase scheduler, InteractiveGPUGate, and CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from egemma2 import _watch_cpu, fs_guards, media_v2, watch_v2
+from egemma2.macos_helper import PdfPageInfo, SystemTelemetry
+from egemma2.cli import build_parser, main
+from egemma2.server import create_app
+from egemma2.store_v2 import ChunkInput, StoreV2
+from egemma2.watch_v2 import (
+    InteractiveGPUGate,
+    WatchConfig,
+    run_watch_slice,
+    scan_and_reconcile,
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_helper(monkeypatch):
+    def not_installed():
+        raise FileNotFoundError("Egemma2Helper.app is not installed")
+
+    monkeypatch.setattr(watch_v2, "HelperClient", not_installed)
+    monkeypatch.setattr(_watch_cpu, "_read_host_ticks", lambda: None)
+
+
+class _FakePhaseEmbedder:
+    """Deterministic weight-free embedder recording exact phase transitions."""
+
+    def __init__(self, dim: int = 32) -> None:
+        self.dim = dim
+        self.phases: list[str] = []
+        self.text_calls: list[list[str]] = []
+        self.image_calls: list[list[Any]] = []
+        self.audio_calls: list[int] = []
+        self.last_text_probes = []
+        self.last_audio_probes = []
+        self.unload_count = 0
+
+    def _vec(self, seed_text: str) -> np.ndarray:
+        h = abs(hash(seed_text)) % self.dim
+        v = np.zeros((self.dim,), dtype=np.float32)
+        v[h] = 1.0
+        return v
+
+    def embed_texts(self, texts, *, dim: int, task: str = "Document") -> np.ndarray:
+        self.phases.append("text")
+        self.text_calls.append(list(texts))
+        self.last_text_probes = [SimpleNamespace(to_dict=lambda: {"label": "en"}) for _ in texts]
+        return np.stack([self._vec(t) for t in texts])
+
+    def embed_images(self, images, *, texts=None, dim: int = 256, max_soft_tokens=None) -> np.ndarray:
+        self.phases.append("vision")
+        self.image_calls.append(list(images))
+        for image in images:
+            for candidate in image if isinstance(image, (tuple, list)) else (image,):
+                if isinstance(candidate, Path):
+                    assert candidate.is_file()
+        self.last_text_probes = [SimpleNamespace(to_dict=lambda: {"label": "vision-text"})] if texts else []
+        return np.stack([self._vec(f"img:{i}") for i in range(len(images))])
+
+    def embed_audio(self, waveforms, *, dim: int = 256) -> np.ndarray:
+        self.phases.append("audio")
+        self.audio_calls.append(len(waveforms))
+        self.last_audio_probes = [SimpleNamespace(to_dict=lambda: {"primary_language": "en"})]
+        return np.stack([self._vec(f"aud:{i}") for i in range(len(waveforms))])
+
+    def unload(self) -> None:
+        self.unload_count += 1
+
+    def resident_weights_bytes(self, phase: str) -> int:
+        return {"text": 275 * 1024**2, "vision": 595 * 1024**2, "audio": 857 * 1024**2}[phase]
+
+
+def test_interactive_gpu_gate_and_server_integration():
+    gate = InteractiveGPUGate()
+    assert not gate.is_busy
+    assert gate.yield_if_busy(0.05) is False
+
+    # Bounded timeout when interactive work stays busy
+    with gate.interactive():
+        assert gate.is_busy
+        t0 = time.monotonic()
+        assert gate.yield_if_busy(0.05) is True
+        elapsed = time.monotonic() - t0
+        assert elapsed >= 0.04
+
+    # Early wakeup when interactive work finishes
+    started = threading.Event()
+    results: list[tuple[bool, float]] = []
+
+    def bg_worker() -> None:
+        started.wait(timeout=1.0)
+        t_start = time.monotonic()
+        yielded = gate.yield_if_busy(0.5)
+        results.append((yielded, time.monotonic() - t_start))
+
+    with gate.interactive():
+        thread = threading.Thread(target=bg_worker)
+        thread.start()
+        started.set()
+        time.sleep(0.03)
+    thread.join(timeout=1.0)
+    assert results and results[0][0] is True
+    assert results[0][1] < 0.25
+
+    app = create_app(idle_timeout=0, gpu_gate=gate)
+    assert app.state.gpu_gate is gate
+
+
+def test_scan_and_reconcile_guardrails_moves_and_orphan_gc(tmp_path, monkeypatch):
+    root = tmp_path / "docs"
+    root.mkdir()
+    state_dir = tmp_path / "state"
+    db_path = tmp_path / "v2.db"
+
+    # Keep skipped directories & packages
+    cached = root / "cache_dir"
+    cached.mkdir()
+    (cached / "CACHEDIR.TAG").write_bytes(b"Signature: 8a477f597d28d172789f06886806bc55")
+    (cached / "skip.txt").write_text("ignored cachedir")
+
+    noindex_suffix = root / "Private.noindex"
+    noindex_suffix.mkdir()
+    (noindex_suffix / "secret.md").write_text("ignored suffix")
+
+    noindex_marker = root / "Marked"
+    noindex_marker.mkdir()
+    (noindex_marker / ".noindex").touch()
+    (noindex_marker / "secret.md").write_text("ignored marker")
+
+    pkg = root / "MyApp.app"
+    pkg.mkdir()
+    (pkg / "Info.plist").write_text("<plist/>")
+
+    # Machine-generated dataset subfolder (300 images) must be auto-skipped when not root
+    dataset = root / "camera_dump"
+    dataset.mkdir()
+    for i in range(300):
+        (dataset / f"IMG_{i:04d}.jpg").touch()
+
+    # Role skip list
+    (root / ".env.local").write_text("SECRET=123")
+    (root / "uv.lock").write_text("lock")
+
+    # Dataless file must never be opened
+    cloud_ts = root / "cloud.ts"
+    cloud_ts.touch()
+    real_is_dataless = fs_guards.is_dataless
+    monkeypatch.setattr(
+        fs_guards,
+        "is_dataless",
+        lambda p: True if Path(p).name == "cloud.ts" else real_is_dataless(p),
+    )
+
+    # .ts MPEG-TS vs TypeScript disambiguation
+    video_ts = root / "clip.ts"
+    video_ts.write_bytes((b"\x47" + b"\0" * 187) * 3)
+    code_ts = root / "app.ts"
+    code_ts.write_text("export const x = 1;\n")
+
+    # Quarantined poison file
+    poison = root / "poison.md"
+    poison.write_text("crash")
+    quarantine = fs_guards.ExtractionQuarantine(state_dir, "old")
+    quarantine.quarantine_file(poison)
+
+    # Moved file & deleted file
+    moved_src = root / "old_name.md"
+    moved_src.write_text("This document contains enough real prose words for indexing.")
+    deleted_src = root / "gone.md"
+    deleted_src.write_text("Soon deleted file.")
+
+    with StoreV2(db_path) as store:
+        store.ensure_compatible("mlx-community/embeddinggemma-2-8bit", 32)
+        real_open = open
+        opened_names: list[str] = []
+
+        def tracked_open(file, *args, **kwargs):
+            opened_names.append(str(file))
+            return real_open(file, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=tracked_open):
+            scan1 = scan_and_reconcile(store, [root], scope="code", quarantine=quarantine)
+        assert not any("cloud.ts" in name for name in opened_names)
+        found_names = {f.rel_path: f for f in scan1.files}
+        assert set(found_names.keys()) == {"app.ts", "clip.ts", "gone.md", "old_name.md"}
+        assert found_names["clip.ts"].kind == "video"
+        assert found_names["app.ts"].kind == "code"
+        assert scan1.skipped_dataless >= 1
+        assert scan1.skipped_datasets == 1
+
+        # Explicit scan root bypasses machine-generated media dataset opt-out
+        dataset_scan = scan_and_reconcile(store, [dataset], scope="personal")
+        assert dataset_scan.files_scanned == 300
+        assert dataset_scan.skipped_datasets == 0
+
+        # Persist moved_src & gone.md with vectors so we can test inode move + deletion + orphan GC
+        moved_info = found_names["old_name.md"]
+        store.upsert_vector("ck_moved", np.ones((32,), dtype=np.float32), dtype="float16")
+        fid_m = store.upsert_file(
+            dir_id=moved_info.dir_id,
+            path=moved_info.path,
+            dev=moved_info.dev,
+            ino=moved_info.ino,
+            mtime=moved_info.mtime,
+            size=moved_info.size,
+            kind="doc",
+            scope="code",
+        )
+        store.replace_file_chunks(
+            fid_m, [ChunkInput(chunk_index=0, chunk_key="ck_moved", centering_bucket="text", body="moved")]
+        )
+
+        gone_info = found_names["gone.md"]
+        store.upsert_vector("ck_gone", np.ones((32,), dtype=np.float32), dtype="float16")
+        fid_g = store.upsert_file(
+            dir_id=gone_info.dir_id,
+            path=gone_info.path,
+            dev=gone_info.dev,
+            ino=gone_info.ino,
+            mtime=gone_info.mtime,
+            size=gone_info.size,
+            kind="doc",
+            scope="code",
+        )
+        store.replace_file_chunks(
+            fid_g, [ChunkInput(chunk_index=0, chunk_key="ck_gone", centering_bucket="text", body="gone")]
+        )
+
+        # Rename old_name.md -> renamed.md (same dev/ino) and unlink gone.md
+        moved_dst = root / "renamed.md"
+        moved_src.rename(moved_dst)
+        deleted_src.unlink()
+
+        scan2 = scan_and_reconcile(store, [root], scope="code", quarantine=quarantine)
+        assert scan2.files_moved == 1
+        assert scan2.files_deleted == 1
+        assert scan2.orphans_pruned >= 1
+        assert not store.has_vector("ck_gone")
+        assert store.has_vector("ck_moved")
+        renamed_rec = next(f for f in scan2.files if f.rel_path == "renamed.md")
+        assert renamed_rec.needs_embed is False
+
+
+def test_run_watch_slice_three_phase_two_pass_dedup_and_caps(tmp_path):
+    root = tmp_path / "vault"
+    root.mkdir()
+    db_path = tmp_path / "index_v2.db"
+    state_dir = tmp_path / "state"
+
+    # Multi-section doc (5 sections -> 5 chunks: Pass 1 embeds 2, Pass 2 backfills 3)
+    long_doc = "\n\n".join(
+        f"# Section {i}\nThis paragraph explains multimodal search topic {i} in clear prose."
+        for i in range(5)
+    )
+    (root / "guide.md").write_text(long_doc)
+    # Identical copy -> chunk_keys should deduplicate with zero extra GPU embeds
+    (root / "guide_copy.md").write_text(long_doc)
+    # Numeric table -> FTS5-only (chunk_key=None)
+    (root / "numbers.csv").write_text("100, 200, 300, 400\n500, 600, 700, 800\n")
+    # Image + Audio
+    (root / "photo.png").write_bytes(b"fake-png-bytes")
+    (root / "clip.wav").write_bytes(b"fake-wav-bytes")
+
+    embedder = _FakePhaseEmbedder(dim=32)
+    caps_log: list[tuple[int, int]] = []
+    sleeps: list[float] = []
+    gate = InteractiveGPUGate()
+
+    config = WatchConfig(
+        roots=(root,),
+        db_path=db_path,
+        state_dir=state_dir,
+        scope="personal",
+        dim=32,
+        first_share_chunks=2,
+        hid_micro_sleep_seconds=0.01,
+    )
+    stats = run_watch_slice(
+        config,
+        embedder=embedder,
+        gpu_gate=gate,
+        telemetry_fn=lambda: {
+            "low_power": False,
+            "thermal_state": ".fair",
+            "on_battery": False,
+            "non_self_cpu_load": 0.2,
+            "num_cores": 8,
+            "hid_idle_seconds": 1.0,  # triggers micro_sleep
+        },
+        apply_mlx_caps_fn=lambda mem, cache: caps_log.append((mem, cache)),
+        audio_decoder=lambda _p: np.full(16000, 0.2, dtype=np.float32),
+        sleep_fn=sleeps.append,
+    )
+
+    assert stats.phase_order == ["text", "vision", "audio"]
+    assert not stats.held
+    assert stats.dirs_embedded == 1
+    assert stats.chunks_fts_only == 1
+    assert stats.chunks_embedded_pass1 > 0
+    assert stats.chunks_backfilled_pass2 == 6  # 3 tail chunks each for guide.md and guide_copy.md
+    assert stats.micro_sleeps > 0 and len(sleeps) == stats.micro_sleeps
+    assert embedder.unload_count >= 3
+
+    # Editing Section 0 of guide.md reuses unchanged Sections 1..4 via chunk_key dedup!
+    edited_doc = long_doc.replace("topic 0", "updated topic 0")
+    (root / "guide.md").write_text(edited_doc)
+    re_stats = run_watch_slice(
+        config,
+        embedder=embedder,
+        gpu_gate=gate,
+        telemetry_fn=lambda: {"low_power": False, "thermal_state": "nominal", "on_battery": False},
+        apply_mlx_caps_fn=lambda mem, cache: caps_log.append((mem, cache)),
+    )
+    assert re_stats.chunks_reused_dedup == 4
+    assert re_stats.chunks_embedded_pass1 == 1
+
+    # Verify MLX caps never dropped below resident weights
+    for phase, mem_lim, cache_lim in stats.mlx_caps_applied:
+        assert mem_lim >= embedder.resident_weights_bytes(phase)
+        assert cache_lim >= 256 * 1024 * 1024
+
+    # Verify sets_scale=1 for Pass 1 opening chunks and sets_scale=0 for Pass 2 backfilled chunks
+    with StoreV2(db_path) as store:
+        guide_rec = store.get_file(root / "guide.md")
+        assert guide_rec is not None and guide_rec.backfill_complete == 1
+        chunks = store.get_neighbor_chunks(root / "guide.md", 0, window=20)
+        assert [c.sets_scale for c in chunks] == [1, 1, 0, 0, 0]
+        assert all(c.metadata["text_probe"] == {"label": "en"} for c in chunks)
+        csv_chunks = store.get_neighbor_chunks(root / "numbers.csv", 0, window=5)
+        assert len(csv_chunks) == 1 and csv_chunks[0].chunk_key is None
+
+
+def test_run_watch_slice_throttle_hold_budget_and_quarantine(tmp_path):
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "a.md").write_text("This is valid prose with more than four words.")
+    (root / "bad.md").write_text("This triggers an extraction failure.")
+    state_dir = tmp_path / "state"
+    db_path = tmp_path / "hold.db"
+
+    # 1. Hold on .serious thermal state without running embedder
+    embedder = _FakePhaseEmbedder(dim=32)
+    held_stats = run_watch_slice(
+        WatchConfig(roots=(root,), db_path=db_path, state_dir=state_dir, dim=32),
+        embedder=embedder,
+        telemetry_fn=lambda: {"low_power": False, "thermal_state": ".serious", "on_battery": False},
+    )
+    assert held_stats.held is True
+    assert held_stats.phase_order == []
+
+    # 2. Hold on battery unless allow_on_battery=True
+    batt_stats = run_watch_slice(
+        WatchConfig(roots=(root,), db_path=db_path, state_dir=state_dir, dim=32, allow_on_battery=False),
+        embedder=embedder,
+        telemetry_fn=lambda: {"low_power": False, "thermal_state": "nominal", "on_battery": True},
+    )
+    assert batt_stats.held is True
+
+    # 3. Extraction error quarantines bad.md cleanly while a.md succeeds
+    def flaky_extract(path: Path) -> str:
+        if path.name == "bad.md":
+            raise RuntimeError("corrupt file")
+        return path.read_text()
+
+    q_stats = run_watch_slice(
+        WatchConfig(roots=(root,), db_path=db_path, state_dir=state_dir, dim=32, allow_on_battery=True),
+        embedder=embedder,
+        telemetry_fn=lambda: {"low_power": False, "thermal_state": "nominal", "on_battery": True},
+        text_extractor=flaky_extract,
+    )
+    assert q_stats.files_quarantined == 1
+    assert fs_guards.ExtractionQuarantine(state_dir).is_quarantined(root / "bad.md")
+
+    # 4. Budget timeout stops slice cleanly when pending work exists
+    (root / "fresh.md").write_text("Fresh prose document for budget timeout test.")
+    ticks = iter([0.0, 700.0])
+    timeout_stats = run_watch_slice(
+        WatchConfig(roots=(root,), db_path=db_path, state_dir=state_dir, dim=32, max_minutes=10.0),
+        embedder=embedder,
+        clock_fn=lambda: next(ticks, 700.0),
+    )
+    assert timeout_stats.timed_out_slice is True
+
+
+class _FakeHelper:
+    def __init__(self):
+        self.active = False
+        self.hold = False
+        self.html_calls = []
+        self.rendered = []
+        self.ocr_calls = []
+
+    def __enter__(self):
+        self.active = True
+        return self
+
+    def __exit__(self, *exc):
+        self.active = False
+
+    def telemetry(self):
+        assert self.active
+        return SystemTelemetry(False, "serious" if self.hold else "fair", False, 0.1, 8, None)
+
+    def ocr_image(self, path):
+        assert self.active and path.is_file()
+        self.ocr_calls.append(path)
+        return "screenshotliteral" if path.name.startswith("Screenshot") else "scannedliteral"
+
+    def _render(self, out_dir, name):
+        assert self.active
+        path = out_dir / name
+        path.write_bytes(name.encode())
+        self.rendered.append(path)
+        return path
+
+    def render_html(self, path, out_dir):
+        self.html_calls.append(path.name)
+        return {"images": [str(self._render(out_dir, "viewport.png"))], "timed_out": False}
+
+    def pdf_page_count(self, path):
+        assert self.active
+        return 3
+
+    def extract_pdf_page(self, path, page_number):
+        assert self.active
+        text = "A report on changing seasonal conditions and measured rainfall across the coastal provinces."
+        return PdfPageInfo(page_number, text if page_number != 3 else "", page_number == 2)
+
+    def render_pdf_page(self, path, page_number, out_dir):
+        assert page_number != 1
+        png = self._render(out_dir, f"page-{page_number}.png")
+        # Pages are rendered and cleaned up one at a time.
+        assert all(not previous.exists() for previous in self.rendered[:-1])
+        return png
+
+
+def _watch_config(tmp_path, **kwargs):
+    root = tmp_path / "vault"
+    root.mkdir()
+    return WatchConfig((root,), db_path=tmp_path / "index.db", state_dir=tmp_path / "state", dim=32, **kwargs)
+
+
+def _run(config, embedder=None, **kwargs):
+    return run_watch_slice(
+        config, embedder=embedder or _FakePhaseEmbedder(), apply_mlx_caps_fn=lambda *_: None, **kwargs
+    )
+
+
+class _WatchClock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_watch_waits_for_quiet_cpu_before_opening_index(tmp_path):
+    config = _watch_config(tmp_path)
+    (config.roots[0] / "guide.md").write_text("This document contains a full sentence for indexing.")
+    embedder = _FakePhaseEmbedder()
+    clock = _WatchClock()
+    notices = []
+
+    def before_sleep(seconds):
+        assert not config.db_path.exists()
+        assert not embedder.phases
+        clock.sleep(seconds)
+
+    stats = _run(
+        config, embedder, clock_fn=clock.monotonic, sleep_fn=before_sleep,
+        telemetry_fn=lambda: {"non_self_cpu_load": 0.95 if clock.now == 0.0 else 0.1},
+        on_cpu_wait=lambda: notices.append(clock.now),
+    )
+    assert clock.sleeps == [3.0] and notices == [0.0]
+    assert stats.cpu_wait_seconds == 3.0
+    assert not (stats.held or stats.timed_out_slice or stats.cpu_wait_timed_out)
+    assert stats.chunks_embedded_pass1 == 1
+
+
+def test_watch_cpu_wait_times_out_at_slice_deadline(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0.125)
+    embedder = _FakePhaseEmbedder()
+    clock = _WatchClock()
+    samples = []
+
+    def telemetry():
+        samples.append(clock.now)
+        return {"non_self_cpu_load": 0.95 if clock.now < 7.5 else 0.1}
+
+    stats = _run(
+        config, embedder, clock_fn=clock.monotonic, sleep_fn=clock.sleep, telemetry_fn=telemetry,
+    )
+    assert clock.sleeps == [3.0, 3.0, 1.5] and samples == [0.0, 3.0, 6.0]
+    assert stats.timed_out_slice and stats.cpu_wait_timed_out and not stats.held
+    assert stats.cpu_wait_seconds == 7.5
+    assert not config.db_path.exists() and not embedder.phases
+
+
+@pytest.mark.parametrize("hold_at", [0.0, 3.0])
+def test_watch_safety_hold_wins_over_cpu_wait(tmp_path, hold_at):
+    config = _watch_config(tmp_path)
+    clock = _WatchClock()
+    stats = _run(
+        config, clock_fn=clock.monotonic, sleep_fn=clock.sleep,
+        telemetry_fn=lambda: {"non_self_cpu_load": 0.95, "low_power": clock.now >= hold_at},
+    )
+    assert clock.now == hold_at
+    assert stats.held and not (stats.timed_out_slice or stats.cpu_wait_timed_out)
+    assert stats.cpu_wait_seconds == hold_at
+    assert not config.db_path.exists()
+
+
+def test_watch_uncapped_slice_keeps_immediate_cpu_hold(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0)
+    clock = _WatchClock()
+    stats = _run(
+        config, clock_fn=clock.monotonic, sleep_fn=clock.sleep,
+        telemetry_fn=lambda: {"non_self_cpu_load": 0.95},
+    )
+    assert stats.held and not stats.timed_out_slice and not clock.sleeps
+
+
+@pytest.mark.parametrize("max_minutes", [-1, float("inf"), float("nan")])
+def test_watch_rejects_invalid_slice_budget(tmp_path, max_minutes):
+    config = _watch_config(tmp_path, max_minutes=max_minutes)
+    with pytest.raises(ValueError, match="max_minutes must be finite and non-negative"):
+        _run(config)
+    assert not config.db_path.exists()
+
+
+@pytest.mark.parametrize("times_out", [False, True])
+def test_watch_saves_audio_cursor_and_closes_decoder_before_cpu_retry(tmp_path, monkeypatch, times_out):
+    config = _watch_config(tmp_path, max_minutes=0.125)
+    audio_path = config.roots[0] / "clip.wav"
+    audio_path.write_bytes(b"synthetic fixture")
+    embedder = _FakePhaseEmbedder()
+    embed_audio = embedder.embed_audio
+    clock = _WatchClock()
+    decode_events = []
+    embedding_unloads = []
+
+    def decode(path):
+        assert path == audio_path
+        decode_events.append("opened")
+        try:
+            block = np.full(16000, 0.2, dtype=np.float32)
+            for _ in range(55):
+                yield block
+        finally:
+            decode_events.append("closed")
+
+    def count_unloads(*args, **kwargs):
+        embedding_unloads.append(embedder.unload_count)
+        return embed_audio(*args, **kwargs)
+
+    def before_sleep(seconds):
+        assert decode_events == ["opened", "closed"]
+        assert embedder.unload_count > embedding_unloads[0]
+        with StoreV2(config.db_path) as store:
+            assert store.get_file(audio_path).info["watch_cursor"] == {"audio": 1}
+            chunks = store.get_neighbor_chunks(audio_path, 0)
+            assert [(c.loc_start, c.loc_end) for c in chunks] == [(0.0, 30.0)]
+        clock.sleep(seconds)
+
+    def telemetry():
+        busy = embedder.audio_calls and (times_out or clock.now == 0.0)
+        return {"non_self_cpu_load": 0.95 if busy else 0.1}
+
+    monkeypatch.setattr(media_v2, "decode_audio_pcm16k", decode)
+    monkeypatch.setattr(embedder, "embed_audio", count_unloads)
+    stats = _run(config, embedder, clock_fn=clock.monotonic, sleep_fn=before_sleep, telemetry_fn=telemetry)
+    assert stats.files_quarantined == 0 and not stats.held
+    assert stats.phase_order == ["text", "audio"]
+    assert stats.cpu_wait_timed_out is stats.timed_out_slice is times_out
+    assert stats.cpu_wait_seconds == (7.5 if times_out else 3.0)
+    if times_out:
+        assert decode_events == ["opened", "closed"] and embedder.audio_calls == [1]
+        resumed = _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict)
+        assert resumed.phase_order == ["audio"] and not (resumed.held or resumed.timed_out_slice)
+
+    assert decode_events == ["opened", "closed", "opened", "closed"]
+    assert embedder.audio_calls == [1, 1]
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(audio_path).backfill_complete == 1
+        chunks = store.get_neighbor_chunks(audio_path, 0)
+        assert [(c.loc_start, c.loc_end) for c in chunks] == [(0.0, 30.0), (25.0, 55.0)]
+
+
+@pytest.mark.parametrize("legacy_load,busy_first", [(2.4, False), (0.95, False), (2.4, True)])
+def test_watch_uses_real_sample_instead_of_legacy_helper_load_average(tmp_path, monkeypatch, legacy_load, busy_first):
+    config = _watch_config(tmp_path)
+    (config.roots[0] / "note.md").write_text("This document contains a full sentence for indexing.")
+    clock = _WatchClock()
+    helper = _FakeHelper()
+    ticks = [(0, 0, 0, 0)]
+    if busy_first:
+        ticks.append((50, 45, 5, 0))
+    user, system, idle, nice = ticks[-1]
+    samples = iter([*ticks, (user + 10, system + 10, idle + 80, nice)])
+    monkeypatch.setattr(_watch_cpu, "_read_host_ticks", lambda: next(samples))
+    monkeypatch.setattr(helper, "telemetry", lambda: SystemTelemetry(False, "fair", helper.hold, legacy_load, 8, None))
+    helper.hold = True
+    stop = _run(config, helper_client=helper, clock_fn=clock.monotonic, sleep_fn=clock.sleep)
+    assert stop.held and stop.cpu_busy_fraction is None
+    assert not clock.sleeps and not config.db_path.exists()
+
+    helper.hold = False
+    stats = _run(config, helper_client=helper, clock_fn=clock.monotonic, sleep_fn=clock.sleep)
+    assert not (stats.held or stats.timed_out_slice)
+    assert stats.cpu_wait_seconds == (3.0 if busy_first else 0.0)
+    assert stats.cpu_busy_fraction == pytest.approx(0.20, abs=0.01)
+    assert clock.sleeps == ([0.5, 3.0] if busy_first else [0.5])
+    assert stats.chunks_embedded_pass1 == 1
+
+
+def test_native_telemetry_ocr_and_pdf_html_routes(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path, first_share_chunks=2)
+    root = config.roots[0].resolve()
+    (root / "Screenshot 1.png").write_bytes(b"screenshot")
+    (root / "photo.png").write_bytes(b"ordinary photo")
+    (root / "report.pdf").write_bytes(b"pdf")
+    (root / "dashboard.html").write_text("<h1>Regional weather</h1><p>Mapping the local wind patterns across coastal regions.</p><svg/> <script>ignoredliteral</script>")
+    (root / "article.html").write_text("<p>This article contains plain prose without visual elements.</p>")
+    helper = _FakeHelper()
+    monkeypatch.setattr(watch_v2, "HelperClient", lambda: helper)
+    helper.hold = True
+    embedder = _FakePhaseEmbedder()
+    assert _run(config, embedder).held
+    assert not embedder.text_calls and not helper.active
+
+    helper.hold = False
+    stats = _run(config, embedder)
+    assert not stats.held and stats.files_quarantined == 0
+    assert not helper.active
+    assert helper.html_calls == ["dashboard.html"]
+    assert [p.name for p in helper.ocr_calls] == ["Screenshot 1.png", "page-3.png"]
+    assert helper.rendered and all(not p.exists() and not p.parent.exists() for p in helper.rendered)
+    with StoreV2(config.db_path) as store:
+        chunks = sorted(store.get_neighbor_chunks(root / "report.pdf", 0, window=10), key=lambda c: c.loc_start)
+        assert [(c.loc_start, c.loc_end, c.centering_bucket, c.sets_scale) for c in chunks] == [
+            (1, 1, "text", 1), (2, 2, "composite_vision", 1), (3, 3, "image", 0),
+        ]
+        assert [c.metadata.get("text_probe") for c in chunks] == [
+            {"label": "en"}, {"label": "vision-text"}, None,
+        ]
+        assert store.search_fts("scannedliteral")[0][0] == chunks[2].id
+        assert store.search_fts("screenshotliteral")
+        assert not store.search_fts("ignoredliteral")
+        html = store.get_neighbor_chunks(root / "dashboard.html", 0, window=10)
+        assert any(c.metadata.get("text_probe") == {"label": "vision-text"} for c in html)
+
+
+def test_video_sidecars_soundtrack_and_resume(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path)
+    root = config.roots[0].resolve()
+    video = root / "clip.mp4"
+    video.write_bytes(b"video")
+    srt = root / "clip.srt"
+    srt.write_text("1\n00:00:00,500 --> 00:00:02,000\nThe subtitle contains important discussion points.\n")
+    (root / "clip.vtt").write_text("WEBVTT\n\n00:02.000 --> 00:03.000\nThe timestamp marks the outro.\n")
+    silent_video = root / "silent.mp4"
+    silent_video.write_bytes(b"silent video")
+    (root / "silent.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nCloud subtitle must stay unindexed.\n")
+    monkeypatch.setattr(fs_guards, "is_dataless", lambda p: Path(p).name == "silent.srt")
+    # Embed the sampled frame, then hold before soundtrack processing.
+    helper = _FakeHelper()
+    embedder = _FakePhaseEmbedder()
+    original_images = embedder.embed_images
+
+    def finish_frame(*args, **kwargs):
+        helper.hold = True
+        return original_images(*args, **kwargs)
+
+    monkeypatch.setattr(embedder, "embed_images", finish_frame)
+    monkeypatch.setattr(media_v2, "sample_video_frames", lambda p: [
+        media_v2.VideoShotSegment(np.zeros((8, 8), dtype=np.uint8), 0.0, 3.0, 0),
+    ])
+    decoded = []
+
+    def decode(path):
+        decoded.append(path)
+        yield np.full(3 * 16000, 0.2, dtype=np.float32)
+
+    monkeypatch.setattr(media_v2, "decode_audio_pcm16k", decode)
+    monkeypatch.setattr(watch_v2, "has_audio_stream", lambda p: p == video)
+    assert _run(config, embedder, helper_client=helper).held
+    assert not decoded
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(video).backfill_complete == 0
+        assert store.search_fts("discussion")
+
+    monkeypatch.setattr(embedder, "embed_images", original_images)
+    helper.hold = False
+    stats = _run(config, embedder, helper_client=helper)
+    assert stats.files_quarantined == 0
+    assert decoded == [video] and len(embedder.image_calls) == 2
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(video).kind == "video" and store.get_file(video).backfill_complete == 1
+        assert store.get_file(silent_video).backfill_complete == 1
+        assert not store.search_fts("unindexed")
+        chunks = store.get_neighbor_chunks(video, 0, window=10)
+        assert {(c.centering_bucket, c.loc_start, c.loc_end) for c in chunks} == {
+            ("text", 0.5, 2.0), ("text", 2.0, 3.0), ("video", 0.0, 3.0), ("audio", 0.0, 3.0),
+        }
+        assert next(c for c in chunks if c.centering_bucket == "audio").metadata == {
+            "audio_probe": {"primary_language": "en"},
+        }
+    srt.unlink()
+    _run(config, embedder, helper_client=helper)
+    with StoreV2(config.db_path) as store:
+        assert not store.search_fts("discussion")
+        assert store.search_fts("outro") and len(embedder.image_calls) == 2
+        chunks = store.get_neighbor_chunks(video, 0, window=10)
+        assert next(c for c in chunks if c.centering_bucket == "audio").metadata["audio_probe"] == {
+            "primary_language": "en",
+        }
+
+
+@pytest.mark.parametrize("seconds", [30, 55, 60])
+def test_streamed_audio_windows_match_media_slicer(seconds):
+    sr = 16000
+    pcm = np.full(seconds * sr, 0.2, dtype=np.float32)
+    if seconds > 30:
+        pcm[:30 * sr] = 0  # A silent first window must not shift the later timestamps.
+    blocks = (pcm[offset:offset + sr] for offset in range(0, len(pcm), sr))
+    observed = [window for window in watch_v2._iter_audio_windows(blocks) if window is not None]
+    expected = media_v2.slice_audio_windows(pcm)
+    assert [(w.loc_start, w.loc_end) for w in observed] == [(w.loc_start, w.loc_end) for w in expected]
+    for actual, reference in zip(observed, expected, strict=True):
+        np.testing.assert_array_equal(actual.waveform, reference.waveform)
+
+
+def test_pdf_artifacts_cleaned_and_source_quarantined_on_ocr_error(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path)
+    path = config.roots[0].resolve() / "report.pdf"
+    path.write_bytes(b"pdf")
+    helper = _FakeHelper()
+
+    def failed_ocr(png):
+        assert png.is_file()
+        raise RuntimeError("Vision could not read the raster")
+
+    monkeypatch.setattr(helper, "ocr_image", failed_ocr)
+    assert _run(config, helper_client=helper).files_quarantined == 1
+    assert helper.rendered and all(not p.exists() and not p.parent.exists() for p in helper.rendered)
+    assert not helper.active
+    assert fs_guards.ExtractionQuarantine(config.state_dir).is_quarantined(path)
+
+
+def test_helper_added_later_updates_screenshot_fts_without_reembedding(tmp_path):
+    config = _watch_config(tmp_path)
+    screenshot = config.roots[0].resolve() / "Screenshot.png"
+    screenshot.write_bytes(b"screenshot")
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(screenshot).backfill_complete == 1
+        assert not store.search_fts("screenshotliteral")
+    _run(config, embedder, helper_client=_FakeHelper())
+    assert len(embedder.image_calls) == 1
+    with StoreV2(config.db_path) as store:
+        assert store.search_fts("screenshotliteral")
+
+
+def test_watch_checks_parity_before_embedding_not_discovery(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path)
+    empty = _FakePhaseEmbedder()
+    assert _run(config, empty, telemetry_fn=dict).roots_complete == 1
+    assert not empty.phases
+    with StoreV2(config.db_path) as store:
+        assert "golden_parity" not in store.get_meta()
+
+    note = config.roots[0] / "note.md"
+    note.write_text("A sufficient number of words for a meaningful searchable chunk.")
+    _run(config, telemetry_fn=dict)
+    with StoreV2(config.db_path) as store:
+        golden = json.loads(store.get_meta()["golden_parity"])
+        assert golden["model_id"] == config.model_id
+        chunks_before = store.get_neighbor_chunks(note, 0)
+    note.write_text("A greatly changed note that should never be embedded with a mismatched model.")
+    embedder = _FakePhaseEmbedder()
+    original_vec = embedder._vec
+    monkeypatch.setattr(embedder, "_vec", lambda text: -original_vec(text))
+    with pytest.raises(ValueError, match="Reindex required"):
+        _run(config, embedder, telemetry_fn=dict)
+    assert embedder.text_calls == [[watch_v2._GOLDEN_TEXT]] and embedder.unload_count >= 1
+    with StoreV2(config.db_path) as store:
+        assert store.get_neighbor_chunks(note, 0) == chunks_before
+
+
+def test_folder_gist_identities_are_reserved_and_unique(tmp_path):
+    config = _watch_config(tmp_path)
+    root = config.roots[0].resolve()
+    dirs = [root / "one", root / "two"]
+    for directory in dirs:
+        directory.mkdir()
+        for i in range(4):
+            (directory / f"photo-{i}.png").write_bytes(f"{directory.name}:{i}".encode())
+    _run(config, telemetry_fn=dict)
+    with StoreV2(config.db_path) as store:
+        gists = [store.get_file(d / ".folder_gist") for d in dirs]
+        assert all(g.kind == "folder" and g.ino < 0 for g in gists)
+        assert len({(g.dev, g.ino) for g in gists}) == 2
+        assert store.reconcile_move(0, 0, root / "not-a-gist.png", gists[0].dir_id) is None
+        # Existing synthetic rows get migrated before normal inode reconciliation.
+        store._conn.execute("UPDATE files SET dev=0, ino=0 WHERE kind='folder'")
+        store._conn.commit()
+        (dirs[0] / "photo-0.png").rename(dirs[0] / "new-name.png")
+        scan = scan_and_reconcile(store, [root])
+        assert scan.files_moved == 1
+        assert [store.get_file(g.id).ino for g in gists] == [g.ino for g in gists]
+
+
+def test_cli_watch_parser_and_dry_run(tmp_path, capsys):
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "watch",
+            str(tmp_path),
+            "--scope",
+            "code",
+            "--max-minutes",
+            "5",
+            "--on-battery",
+            "--dry-run",
+            "--json",
+        ]
+    )
+    assert args.command == "watch"
+    assert args.scope == "code"
+    assert args.max_minutes == 5.0
+    assert args.on_battery is True
+    assert args.dry_run is True
+
+    (tmp_path / "note.md").write_text("Hello world from dry run test.")
+    db_path = tmp_path / "never_created.db"
+    rc = main(["watch", str(tmp_path), "--db", str(db_path), "--dry-run", "--json"])
+    assert rc == 0
+    assert not db_path.exists()
+    out = json.loads(capsys.readouterr().out)
+    assert out["dry_run"] is True
+    assert out["files_discovered"] == 1
+
+
+def test_timed_discovery_resumes_and_gives_other_roots_a_turn(tmp_path, monkeypatch, capsys):
+    from egemma2 import cli
+    from egemma2.mcp_server import Egemma2MCPServer
+
+    a, b = tmp_path / "busy", tmp_path / "out-of-documents"
+    a.mkdir()
+    b.mkdir()
+    for i in range(40):
+        (a / f"note-{i}.txt").write_text(f"First root catalogue number {i} explains a local history.")
+    note = b / "atlas.md"
+    note.write_text("\n\n".join(
+        f"# Route {i}\nThe cartographer surveyed the foreshore along a remote volcanic island {i}."
+        for i in range(5)
+    ))
+    photo = b / "hill.png"
+    photo.write_bytes(b"image fixture")
+    audio = b / "field.wav"
+    audio.write_bytes(b"audio fixture")
+    config = WatchConfig(
+        (a, b), db_path=tmp_path / "index.db", state_dir=tmp_path / "state",
+        max_minutes=0.05, first_share_chunks=1, dim=32,
+    )
+    document_calls = []
+    clock = _WatchClock()
+
+    class TimedEmbedder(_FakePhaseEmbedder):
+        def embed_texts(self, texts, **kwargs):
+            if texts[0].startswith("title:"):
+                clock.now += 0.6
+                document_calls.extend(texts)
+            return super().embed_texts(texts, **kwargs)
+
+        def embed_images(self, images, **kwargs):
+            clock.now += 0.4
+            return super().embed_images(images, **kwargs)
+
+        def embed_audio(self, waveforms, **kwargs):
+            clock.now += 0.4
+            return super().embed_audio(waveforms, **kwargs)
+
+    def run():
+        return _run(config, TimedEmbedder(), clock_fn=clock.monotonic, telemetry_fn=dict,
+                    audio_decoder=lambda _: np.full(16000, 0.2, dtype=np.float32))
+
+    first = run()
+    assert first.timed_out_slice and first.roots_partial == 2
+    with StoreV2(config.db_path) as store:
+        assert 0 < store.stats()["files"] < 40
+        assert store.get_file(note) is None
+    second = run()
+    assert second.roots_partial == 1
+    with StoreV2(config.db_path) as store:
+        assert store.search_fts("foreshore")
+        assert store.get_file(photo) and store.get_file(audio)
+        assert len(store.get_neighbor_chunks(note, 0)) == 1  # opening share before tails
+    monkeypatch.setattr(cli, "EmbeddingEngine", lambda **_: _FakePhaseEmbedder())
+    assert main(["search", "--v2", "--db", str(config.db_path), "foreshore", "--top-k", "25", "--json"]) == 0
+    hits = json.loads(capsys.readouterr().out)["hits"]
+    assert any(hit["file_path"] == str(note) and hit["scope"] == "personal" for hit in hits)
+    server = Egemma2MCPServer(db_path=config.db_path, embed_fn=lambda s: TimedEmbedder()._vec(s))
+    try:
+        hits = server._run_search({"query": "foreshore", "top_k": 25})["hits"]
+        assert any(hit["file_path"] == str(note) and hit["scope"] == "personal" for hit in hits)
+    finally:
+        server.close()
+
+    for _ in range(30):
+        stats = run()
+        if not stats.roots_partial and not stats.discovery_queue_depth:
+            break
+    else:
+        pytest.fail("never drained the discovery and embedding queues")
+    with StoreV2(config.db_path) as store:
+        assert store.stats()["files"] == 43
+        assert [row.sets_scale for row in store.get_neighbor_chunks(note, 0, window=10)] == [1, 0, 0, 0, 0]
+    assert len(document_calls) == len(set(document_calls))
+
+
+def test_interrupted_generation_never_prunes_unseen_or_unreadable_paths(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from egemma2 import _watch_discovery
+
+    cfg = _watch_config(tmp_path, max_minutes=0)
+    root = cfg.roots[0]
+    inaccessible = root / "inaccessible"
+    inaccessible.mkdir()
+    original, deleted, denied = root / "before.txt", root / "erase.txt", inaccessible / "keep.txt"
+    for i, path in enumerate((original, deleted, denied)):
+        path.write_text(f"Searchable field notes cover the measurements from the baseline study {i}.")
+    _run(cfg, telemetry_fn=dict)
+    with StoreV2(cfg.db_path) as store:
+        original_id = store.get_file(original).id
+        [moved_chunk] = store.get_neighbor_chunks(original, 0)
+    moved = root / "renamed.txt"
+    original.rename(moved)
+    deleted.unlink()
+    denied.unlink()  # Watch cannot know whether this is gone while the directory is denied.
+    for i in range(12):
+        (root / f"ignored-{i}.blob").touch()
+    clock = _WatchClock()
+    read_page = _watch_discovery.read_page
+
+    def paced_page(path, *args):
+        if path == inaccessible:
+            raise PermissionError("fixture")
+        clock.now += 1
+        return read_page(path, *args)
+
+    monkeypatch.setattr(_watch_discovery, "_ENTRIES_PER_STEP", 1)
+    monkeypatch.setattr(_watch_discovery, "read_page", paced_page)
+    partial = _run(replace(cfg, max_minutes=0.05), telemetry_fn=dict, clock_fn=clock.monotonic)
+    assert partial.timed_out_slice and partial.roots_partial == 1 and partial.files_deleted == 0
+    with StoreV2(cfg.db_path) as store:
+        assert store.get_file(deleted) and store.get_file(denied)
+    finished = _run(cfg, telemetry_fn=dict)
+    assert finished.roots_partial == 1 and finished.discovery_skips["unreadable"] == 1
+    assert finished.files_deleted == 1 and finished.chunks_embedded_pass1 == 0
+    with StoreV2(cfg.db_path) as store:
+        assert store.get_file(denied) and not store.get_file(deleted)
+        assert store.get_file(moved).id == original_id
+        assert store.get_neighbor_chunks(moved, 0)[0].id == moved_chunk.id
+
+
+def test_preview_matches_watch_eligibility_without_writing_user_db_or_state(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "root"
+    root.mkdir()
+    db = root / "active.md"
+    state = root / "state"
+    state.mkdir()
+    (state / "private.md").write_text("State journal words do not enter search.")
+    (root / "public.md").write_text("Visible notes describe a cartographic field survey.")
+    (root / ".env.local").write_text("private env information")
+    (root / "cloud.ts").write_text("private cloud information")
+    (root / "link.md").symlink_to(root / "public.md")
+    private = root / "do-not-read"
+    private.mkdir()
+    (private / ".noindex").touch()
+    (private / "hidden.md").write_text("private marked content")
+    db.write_bytes(b"configured database is not even opened by preview")
+    state_snapshot = tuple(state.iterdir())
+    real_dataless = fs_guards.is_dataless
+    monkeypatch.setattr(fs_guards, "is_dataless", lambda p: Path(p).name == "cloud.ts" or real_dataless(p))
+    opened = []
+    real_open = Path.open
+
+    def guarded_open(path, *args, **kwargs):
+        opened.append(path)
+        assert path.name not in {"private.md", ".env.local", "cloud.ts", "link.md", "hidden.md"}
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    with monkeypatch.context() as preview:
+        preview.setattr(watch_v2, "_MLXPhaseEmbedder", lambda *args: pytest.fail("preview instantiated an embedder"))
+        assert main(["watch", str(root), "--db", str(db), "--state-dir", str(state), "--dry-run", "--json"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert db not in opened
+    assert db.read_bytes() == b"configured database is not even opened by preview"
+    assert tuple(state.iterdir()) == state_snapshot
+    assert summary["files_discovered"] == summary["discovery_queue_depth"] == 1
+    db.unlink()
+    cfg = WatchConfig((root,), db_path=db, state_dir=state, dim=32)
+    stats = _run(cfg, telemetry_fn=dict)
+    assert stats.files_scanned == 1
+    assert stats.discovery_skips["dataless"] == summary["discovery_skips"]["dataless"] == 1
+    for reason in ("noindex", "path_rule", "symlink"):
+        assert stats.discovery_skips[reason] == summary["discovery_skips"][reason]
+    with StoreV2(db) as store:
+        assert store._conn.execute("SELECT path FROM files").fetchall() == [(str(root / "public.md"),)]
+        assert not store.search_fts("private")
+
+
+def test_failed_checkpoint_remains_queued_and_does_not_repeat_inference(tmp_path, monkeypatch):
+    from egemma2._watch_state import WatchState
+
+    config = _watch_config(tmp_path)
+    path = config.roots[0] / "note.md"
+    path.write_text("The seasonal ice melted when the ground temperature reached freezing.")
+    embedder = _FakePhaseEmbedder()
+
+    def fail(*args):
+        raise RuntimeError("fixture: transaction failed before occurrence insert")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(StoreV2, "_insert_file_chunks", fail)
+        with pytest.raises(RuntimeError, match="transaction failed"):
+            _run(config, embedder, telemetry_fn=dict)
+
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(path) is None
+        state = WatchState(store)
+        assert state.file_count(state.begin(str(path.parent), "personal")) == 1
+    stats = _run(config, embedder, telemetry_fn=dict)
+    assert stats.chunks_embedded_pass1 == 0 and stats.chunks_reused_dedup == 1
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(path).backfill_complete
+        assert len(store.get_neighbor_chunks(path, 0)) == 1
+
+
+def test_default_personal_walk_does_not_publish_file_from_code_scope(tmp_path):
+    from dataclasses import replace
+
+    config = _watch_config(tmp_path, scope="code")
+    before = config.roots[0] / "note.md"
+    before.write_text("Implementation details document the expected method calling convention.")
+    _run(config, telemetry_fn=dict)
+    after = before.with_stem("moved")
+    before.rename(after)
+    stats = _run(replace(config, scope="personal"), telemetry_fn=dict)
+    assert not stats.chunks_embedded_pass1
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(after) is None and store.get_file(before).scope == "code"
+    _run(config, telemetry_fn=dict)
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(before) is None and store.get_file(after).scope == "code"
+
+
+def test_native_backend_unavailable_defers_timed_walk_but_uncapped_can_enumerate(tmp_path, monkeypatch):
+    import errno
+    from dataclasses import replace
+    from egemma2 import _watch_discovery
+
+    config = _watch_config(tmp_path)
+    (config.roots[0] / "plain.txt").write_text("A document on an explicitly selected local filesystem.")
+
+    def unsupported(*args):
+        raise OSError(errno.ENOTSUP, "fixture")
+
+    monkeypatch.setattr(_watch_discovery, "read_page", unsupported)
+    timed = watch_v2.preview_watch(config)
+    assert timed.roots_partial == 1 and timed.discovery_skips == {"unsupported_filesystem": 1}
+    assert timed.files_scanned == 0
+    uncapped = _run(replace(config, max_minutes=0), telemetry_fn=dict)
+    assert uncapped.roots_complete == 1 and uncapped.chunks_embedded_pass1 == 1
+
+
+def test_preview_reports_partial_skipped_and_no_argument_root_without_setup(tmp_path, monkeypatch, capsys):
+    from egemma2 import _watch_discovery
+
+    home = tmp_path / "home"
+    home.mkdir()
+    docs = home / "Documents"
+    docs.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    for i in range(40):
+        (docs / f"unsupported-{i}.bin").touch()
+    cfg_db = tmp_path / "not-written.db"
+    cfg_state = tmp_path / "not-created"
+    args = ["watch", "--db", str(cfg_db), "--state-dir", str(cfg_state), "--dry-run", "--json"]
+    assert main(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["roots"] == [str(docs)] and summary["roots_complete"] == 1
+    clock = _WatchClock()
+    read_page = _watch_discovery.read_page
+    preview = watch_v2.preview_watch
+
+    def slow_page(*args):
+        clock.now += 1
+        return read_page(*args)
+
+    with monkeypatch.context() as slow:
+        slow.setattr(_watch_discovery, "read_page", slow_page)
+        slow.setattr(watch_v2, "preview_watch", lambda cfg: preview(cfg, clock_fn=clock.monotonic))
+        assert main(args + ["--max-minutes", "0.01"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["roots_partial"] == 1 and summary["timed_out_slice"]
+    assert summary["roots_complete"] == summary["files_discovered"] == 0
+
+    (docs / ".noindex").touch()
+    assert main(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["roots_skipped"] == 1 and summary["discovery_skips"] == {"noindex": 1}
+    assert not cfg_db.exists() and not cfg_state.exists()
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_cli_watch_reports_cpu_deferral(tmp_path, monkeypatch, capsys, as_json):
+    def fake_slice(config, *, on_cpu_wait=None):
+        if on_cpu_wait is not None:
+            on_cpu_wait()
+        return watch_v2.WatchStats(timed_out_slice=True, cpu_wait_timed_out=True, cpu_wait_seconds=4.5)
+
+    monkeypatch.setattr(watch_v2, "run_watch_slice", fake_slice)
+    argv = ["watch", str(tmp_path), "--db", str(tmp_path / "index.db")]
+    assert main(argv + (["--json"] if as_json else [])) == 0
+    captured = capsys.readouterr()
+    if as_json:
+        result = json.loads(captured.out)
+        assert result["timed_out_slice"] and result["cpu_wait_timed_out"]
+        assert result["cpu_wait_seconds"] == 4.5
+        assert not captured.err
+    else:
+        assert "Mac is busy" in captured.err
+        assert "deferred: Mac stayed busy" in captured.out
