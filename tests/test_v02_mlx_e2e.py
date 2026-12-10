@@ -290,7 +290,9 @@ def test_audio_checkpointing_bounds_30s_window_and_preserves_embeddings():
         probes = [p.to_dict() for p in engine.last_audio_probes]
 
         at = engine._model.audio_tower
-        at.subsample_conv_projection = at.subsample_conv_projection.inner
+        sscp = at.subsample_conv_projection
+        for attr in ("layer0", "layer1", "input_proj_linear"):
+            setattr(sscp, attr, getattr(sscp, attr).inner)
         at.layers = [block.inner for block in at.layers]
         lm = engine._model.language_model
         lm.layers = [layer.inner for layer in lm.layers]

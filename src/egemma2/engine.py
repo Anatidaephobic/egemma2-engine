@@ -425,6 +425,7 @@ def _load_fast_tokenizer(path: Path) -> Any:
             from transformers import TokenizersBackend
 
             init_kwargs = {k: v for k, v in tcfg.items() if k not in _TOKENIZER_IGNORED_CONFIG_KEYS}
+            init_kwargs.setdefault("padding_side", "left")
             tok = TokenizersBackend(tokenizer_file=str(tok_json), **init_kwargs)
             for key, val in (tcfg.get("model_specific_special_tokens") or {}).items():
                 if not hasattr(tok, key):
@@ -546,23 +547,17 @@ def _install_vision_memory_optimizations(tower: Any) -> None:
         tower.encoder = _CheckpointedVisionEncoder(tower.encoder.layers).eval()
 
 
-class _CheckpointedSubSampleConvProjection(nn.Module):
-    """Evaluate audio subsampling conv blocks incrementally to bound peak Metal memory."""
+class _EvalOutputLayer(nn.Module):
+    """Evaluate a submodule's output immediately so intermediates do not accumulate."""
 
     def __init__(self, inner: nn.Module) -> None:
         super().__init__()
         self.inner = inner
 
-    def __call__(self, audio_mel: mx.array, mask: mx.array) -> tuple[mx.array, mx.array]:
-        x = mx.expand_dims(audio_mel, -1)
-        x, mask = self.inner.layer0(x, mask)
-        mx.eval(x, mask)
-        x, mask = self.inner.layer1(x, mask)
-        mx.eval(x, mask)
-        b, t, f, c = x.shape
-        x = self.inner.input_proj_linear(x.reshape(b, t, f * c))
-        mx.eval(x)
-        return x, mask
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        out = self.inner(*args, **kwargs)
+        mx.eval(*out) if isinstance(out, tuple) else mx.eval(out)
+        return out
 
 
 class _CheckpointedConformerBlock(nn.Module):
@@ -583,10 +578,12 @@ def _install_audio_memory_optimizations(tower: Any) -> None:
 
     if type(tower) is not AudioEncoder:
         return
-    if type(tower.subsample_conv_projection) is SubSampleConvProjection:
-        tower.subsample_conv_projection = _CheckpointedSubSampleConvProjection(
-            tower.subsample_conv_projection
-        ).eval()
+    sscp = tower.subsample_conv_projection
+    if type(sscp) is SubSampleConvProjection:
+        for attr in ("layer0", "layer1", "input_proj_linear"):
+            child = getattr(sscp, attr, None)
+            if child is not None and not isinstance(child, _EvalOutputLayer):
+                setattr(sscp, attr, _EvalOutputLayer(child).eval())
     tower.layers = [
         _CheckpointedConformerBlock(block).eval() if type(block) is ConformerBlock else block
         for block in tower.layers
@@ -793,11 +790,10 @@ class EmbeddingEngine:
         """Materialize projected vision embeddings and clear tower Metal cache before the backbone."""
         if getattr(model, "vision_tower", None) is None or getattr(model, "embed_vision", None) is None:
             return
+        orig_get_image_features = model.get_image_features
 
         def _handoff_get_image_features(pixel_values: mx.array, image_position_ids: mx.array) -> mx.array:
-            if model.vision_tower is None:
-                raise ValueError("Image and video inputs require vision_config")
-            out = model.embed_vision(model.vision_tower(pixel_values, image_position_ids))[0]
+            out = orig_get_image_features(pixel_values, image_position_ids)
             mx.eval(out)
             if self.clear_cache_after_call:
                 mx.clear_cache()
@@ -1352,17 +1348,17 @@ class EmbeddingEngine:
             )
             return self._run_model(encoded, dim=dim)
 
-        if item.images:
-            images, owned_images, pre_resized = self._prepare_images_for_processor(
-                item.images, max_soft_tokens=max_soft_tokens,
-            )
-        else:
-            images, owned_images, pre_resized = None, [], False
-        audio_waves = [load_audio_input(a) for a in item.audio] if item.audio else []
-
+        images: Optional[list[Image.Image]] = None
+        owned_images: list[Image.Image] = []
+        pre_resized = False
         temp_dir: Optional[tempfile.TemporaryDirectory[str]] = None
         video_sources: list[str] = []
         try:
+            if item.images:
+                images, owned_images, pre_resized = self._prepare_images_for_processor(
+                    item.images, max_soft_tokens=max_soft_tokens,
+                )
+            audio_waves = [load_audio_input(a) for a in item.audio] if item.audio else []
             if item.videos:
                 for idx, vid in enumerate(item.videos):
                     if isinstance(vid, bytes):

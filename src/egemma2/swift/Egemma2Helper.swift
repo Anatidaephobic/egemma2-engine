@@ -28,6 +28,10 @@ private enum HelperError: LocalizedError {
     }
 }
 
+private func repairUTF16(_ text: String) -> String {
+    String(decoding: text.utf16, as: UTF16.self)
+}
+
 private func jsonLine(_ result: JSONObject) throws -> Data {
     // Foundation can raise an Objective-C exception on invalid JSON values.
     guard JSONSerialization.isValidJSONObject(result) else {
@@ -379,7 +383,7 @@ private func dispatch(_ request: JSONObject) throws -> JSONObject {
         return try withPDFPage(path: string(request, "path"), pageNumber: number) { page in
             // PDFKit can bridge text containing unpaired UTF-16 surrogates. Repair
             // those code units with U+FFFD before passing the text to Foundation JSON.
-            let text = String(decoding: (page.string ?? "").utf16, as: UTF16.self)
+            let text = repairUTF16(page.string ?? "")
             return ["page_number": number, "text": text,
                     "has_visual_layout": page.pageRef.map(hasPDFArtwork) ?? false]
         }

@@ -327,6 +327,30 @@ def test_native_stdio_keeps_running_after_response_encoding_error(
     assert SystemTelemetry(**telemetry["result"]).num_cores >= 1
 
 
+def test_native_helper_repairs_unpaired_utf16_surrogates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = macos_helper.HELPER_SWIFT_PATH.read_text(encoding="utf-8")
+    ping_case = 'case "ping": return ["pong": true]'
+    assert source.count(ping_case) == 1
+    test_source = tmp_path / "Egemma2Helper.swift"
+    repair_case = (
+        'case "test_repair_utf16": '
+        'let raw = NSString(characters: [0x0041, 0xD800, 0x0042], length: 3) as String; '
+        'return ["text": repairUTF16(raw)]'
+    )
+    test_source.write_text(source.replace(ping_case, f"{repair_case}\n    {ping_case}"), encoding="utf-8")
+    monkeypatch.setattr(macos_helper, "HELPER_SWIFT_PATH", test_source)
+    executable = compile_helper_app(tmp_path / "RepairHelper.app")
+    done = subprocess.run(
+        [executable, "stdio"],
+        input=json.dumps({"id": 1, "cmd": "test_repair_utf16"}) + "\n",
+        capture_output=True, text=True, check=True, timeout=12,
+    )
+    reply = json.loads(done.stdout)
+    assert reply == {"id": 1, "ok": True, "result": {"text": "A\ufffdB"}}
+
+
 def test_native_exec_forwards_arguments_and_status(native_helper: Path) -> None:
     done = subprocess.run(
         [native_helper, "exec", "--", "/bin/sh", "-c", 'printf "%s\\n" "$1"; exit 7', "sh", "with spaces"],
