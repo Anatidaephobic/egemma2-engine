@@ -28,9 +28,16 @@ private enum HelperError: LocalizedError {
     }
 }
 
+private func jsonLine(_ result: JSONObject) throws -> Data {
+    // Foundation can raise an Objective-C exception on invalid JSON values.
+    guard JSONSerialization.isValidJSONObject(result) else {
+        throw HelperError.invalid("invalid JSON response")
+    }
+    return try JSONSerialization.data(withJSONObject: result) + Data([0x0A])
+}
+
 private func emit(_ result: JSONObject) throws {
-    let data = try JSONSerialization.data(withJSONObject: result)
-    try FileHandle.standardOutput.write(contentsOf: data + Data([0x0A]))
+    try FileHandle.standardOutput.write(contentsOf: jsonLine(result))
 }
 
 private func diagnose(_ message: String) {
@@ -370,8 +377,11 @@ private func dispatch(_ request: JSONObject) throws -> JSONObject {
     case "extract_pdf_page":
         let number = try positiveInt(request["page_number"], key: "page_number")
         return try withPDFPage(path: string(request, "path"), pageNumber: number) { page in
-            ["page_number": number, "text": page.string ?? "",
-             "has_visual_layout": page.pageRef.map(hasPDFArtwork) ?? false]
+            // PDFKit can bridge text containing unpaired UTF-16 surrogates. Repair
+            // those code units with U+FFFD before passing the text to Foundation JSON.
+            let text = String(decoding: (page.string ?? "").utf16, as: UTF16.self)
+            return ["page_number": number, "text": text,
+                    "has_visual_layout": page.pageRef.map(hasPDFArtwork) ?? false]
         }
     case "render_pdf_page":
         let number = try positiveInt(request["page_number"], key: "page_number")
@@ -399,7 +409,15 @@ private func stdio() throws {
             } catch {
                 response = ["id": id, "ok": false, "error": error.localizedDescription]
             }
-            try emit(response)
+            let data: Data
+            do {
+                data = try jsonLine(response)
+            } catch {
+                // Encode before writing so one bad result cannot break the stream.
+                data = try jsonLine(["id": id, "ok": false, "error": "could not encode helper response"])
+            }
+            // A broken stdout is a transport error, not another response to send.
+            try FileHandle.standardOutput.write(contentsOf: data)
         }
     }
 }

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from egemma2 import fs_guards
+from egemma2 import fs_guards, macos_helper
 from egemma2.macos_helper import (
     DEFAULT_LAUNCHAGENT_LABEL,
     DEFAULT_SIGNER_CN,
@@ -301,6 +301,30 @@ def test_native_stdio_exits_on_eof(native_helper: Path, image_with_text: Path) -
     for error in (invalid_level, null_level):
         assert not error["ok"] and "level" in error["error"]
     assert ocr["ok"] and "HELLO WORLD" in ocr["result"]["text"].upper()
+
+
+@pytest.mark.usefixtures("native_helper")
+def test_native_stdio_keeps_running_after_response_encoding_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Simulate an unencodable native result without needing a particular PDF or OS bug.
+    source = macos_helper.HELPER_SWIFT_PATH.read_text(encoding="utf-8")
+    ping_case = 'case "ping": return ["pong": true]'
+    assert source.count(ping_case) == 1
+    test_source = tmp_path / "Egemma2Helper.swift"
+    failure_case = 'case "test_bad_result": return ["value": Double.nan]'
+    test_source.write_text(source.replace(ping_case, f"{failure_case}\n    {ping_case}"), encoding="utf-8")
+    monkeypatch.setattr(macos_helper, "HELPER_SWIFT_PATH", test_source)
+    executable = compile_helper_app(tmp_path / "TestHelper.app")
+    requests = [{"id": 1, "cmd": "test_bad_result"}, {"id": 2, "cmd": "telemetry"}]
+    done = subprocess.run(
+        [executable, "stdio"], input="\n".join(map(json.dumps, requests)) + "\n",
+        capture_output=True, text=True, check=True, timeout=12,
+    )
+    failed, telemetry = map(json.loads, done.stdout.splitlines())
+    assert failed == {"id": 1, "ok": False, "error": "could not encode helper response"}
+    assert telemetry["id"] == 2 and telemetry["ok"]
+    assert SystemTelemetry(**telemetry["result"]).num_cores >= 1
 
 
 def test_native_exec_forwards_arguments_and_status(native_helper: Path) -> None:
