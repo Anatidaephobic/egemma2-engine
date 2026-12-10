@@ -136,11 +136,21 @@ _PACKAGE_SUFFIXES = frozenset({
 _BACKUP_NAMES = frozenset({
     "backups.backupdb", ".mobilebackups", ".timemachine", "com.apple.timemachine.localsnapshots",
 })
+# OS-installed trees and app/framework bundles. Skipped by default; Watch's
+# include_system opt-in (`--include-system`) indexes them like other folders.
 _SYSTEM_TREES = tuple(Path(path) for path in (
-    "/system", "/library", "/applications", "/network", "/net", "/dev", "/.vol",
-    "/bin", "/sbin", "/usr", "/etc", "/proc", "/sys", "/private/etc",
+    "/system", "/library", "/applications", "/bin", "/sbin", "/usr", "/etc", "/private/etc",
+))
+_SYSTEM_PACKAGE_SUFFIXES = frozenset({".app", ".bundle", ".framework", ".kext", ".pkg"})
+# Always skipped, even with include_system: device, network and firmlinked
+# duplicate views, plus root-only system databases, swap and root's home.
+_VIRTUAL_TREES = tuple(Path(path) for path in (
+    "/dev", "/.vol", "/network", "/net", "/proc", "/sys", "/system/volumes",
+))
+_PRIVATE_SYSTEM_TREES = tuple(Path(path) for path in (
     "/private/var/db", "/private/var/vm", "/private/var/root", "/var/db", "/var/root",
 ))
+SYSTEM_SKIP_REASONS = frozenset({"system_tree", "system_package"})
 _CONTAINER_ROOTS = frozenset(map(Path, (
     "/", "/users", "/home", "/volumes", "/mnt", "/media", "/private", "/private/var", "/var",
 )))
@@ -185,14 +195,21 @@ class WatchEligibility:
     other users' homes. Descendants must stay on the selected root's device.
     The bulk generated-media exception for explicit roots belongs to the walker,
     not this decision. Use ``root`` as the normalized path when walking.
+
+    ``include_system`` lifts only the OS-tree (``system_tree``) and app/framework
+    bundle (``system_package``) rules. Container roots, virtual and private
+    system trees, ``~/Library``, other homes, backups, secrets, markers and
+    document packages stay excluded.
     """
 
     def __init__(
         self, root: PathLike, scope: str = "personal", excluded_paths: Iterable[PathLike] = (),
         excluded_trees: Iterable[PathLike] = (), *, home: PathLike | None = None,
+        include_system: bool = False,
     ) -> None:
         self.root = _watch_path(root)
         self.scope = scope
+        self.include_system = include_system
         self._home = _watch_path(Path.home() if home is None else home)
         self._home_library = _folded_path(self._home / "Library")
         self._home_parents = {Path("/users"), Path("/home"), _folded_path(self._home.parent)} - {Path("/")}
@@ -212,7 +229,11 @@ class WatchEligibility:
             part.startswith("com.apple.timemachine.") for part in folded.parts
         ):
             return "backup"
-        if any(folded.is_relative_to(p) for p in _SYSTEM_TREES):
+        if any(folded.is_relative_to(p) for p in _VIRTUAL_TREES):
+            return "virtual_tree"
+        if any(folded.is_relative_to(p) for p in _PRIVATE_SYSTEM_TREES):
+            return "private_system"
+        if not self.include_system and any(folded.is_relative_to(p) for p in _SYSTEM_TREES):
             return "system_tree"
         if folded.is_relative_to(self._home_library):
             return "home_library"
@@ -227,7 +248,11 @@ class WatchEligibility:
         return None
 
     def _directory_reason(self, path: Path) -> str | None:
-        if path.suffix.lower() in _PACKAGE_SUFFIXES:
+        suffix = path.suffix.lower()
+        if suffix in _SYSTEM_PACKAGE_SUFFIXES:
+            if not self.include_system:
+                return "system_package"
+        elif suffix in _PACKAGE_SUFFIXES:
             return "package"
         if path.name.startswith(".") or path.name.lower() in _IGNORED_DIRS:
             return "ignored_dir"
@@ -293,7 +318,7 @@ class WatchEligibility:
         if ".." in path.parts or not path.is_relative_to(self.root):
             return "outside_root", None
         if self._root_is_container:
-            return "system_tree", None
+            return "container_root", None
         if "\0" in os.fspath(path):
             return "invalid_path", None
         if parent_stat is not None and path != self.root:

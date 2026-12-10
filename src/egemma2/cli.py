@@ -978,6 +978,18 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return server.serve_stdio()
 
 
+def _system_skip_notice(skips: dict[str, int], include_system: bool) -> str | None:
+    """Name skipped OS trees/bundles so exclusion is never silent in human output."""
+    from .fs_guards import SYSTEM_SKIP_REASONS
+
+    counts = {reason: skips[reason] for reason in sorted(SYSTEM_SKIP_REASONS) if skips.get(reason)}
+    if include_system or not counts:
+        return None
+    detail = ", ".join(f"{reason}={n}" for reason, n in counts.items())
+    return (f"Skipped system files ({detail}): macOS system folders and app/framework bundles are "
+            "excluded by default. Pass --include-system to index them.")
+
+
 def _cmd_watch(args: argparse.Namespace) -> int:
     from dataclasses import asdict
 
@@ -1009,6 +1021,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         dim=int(args.dim),
         max_minutes=float(args.max_minutes),
         allow_on_battery=bool(args.on_battery),
+        include_system=bool(args.include_system),
     )
 
     def discovery(stats):
@@ -1016,6 +1029,10 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             f"roots complete={stats.roots_complete}, partial={stats.roots_partial}, skipped={stats.roots_skipped}, "
             f"queued={stats.discovery_queue_depth}, discovery={stats.discovery_seconds:.1f}s"
         )
+
+    def report_system_skips(stats) -> None:
+        if notice := _system_skip_notice(stats.discovery_skips, config.include_system):
+            print(notice, file=sys.stderr)
 
     if args.dry_run:
         stats = preview_watch(config)
@@ -1031,6 +1048,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 "dim": config.dim,
                 "max_minutes": config.max_minutes,
                 "allow_on_battery": config.allow_on_battery,
+                "include_system": config.include_system,
                 "files_discovered": stats.files_scanned,
                 "skipped_dataless": stats.discovery_skips.get("dataless", 0),
                 "skipped_datasets": stats.discovery_skips.get("dataset", 0),
@@ -1038,6 +1056,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         else:
             print(f"Dry run: {stats.files_scanned} files discovered; {discovery(stats)}, "
                   f"timed_out={stats.timed_out_slice}, skips={stats.discovery_skips}.")
+            report_system_skips(stats)
         return 0
 
     def report_cpu_wait() -> None:
@@ -1056,6 +1075,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             f"held={stats.held}, timed_out={stats.timed_out_slice}, cpu_wait={stats.cpu_wait_seconds:.1f}s; "
             f"{discovery(stats)}, skips={stats.discovery_skips}"
         )
+        report_system_skips(stats)
     return 0
 
 
@@ -1239,6 +1259,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Work-slice wall-clock cap including CPU waits (default: 10.0; 0 disables the cap and CPU retries).",
     )
     p_watch.add_argument("--on-battery", action="store_true", help="Allow indexing while running on battery power.")
+    p_watch.add_argument(
+        "--include-system", action="store_true",
+        help="Index macOS system folders (/System, /Library, /Applications, /usr, ...) and app/framework bundles, "
+             "which are skipped by default. Secrets, caches, ~/Library and device/backup trees stay excluded.",
+    )
     p_watch.add_argument("--setup", action="store_true", help="Generate/compile Egemma2Helper.app and LaunchAgent setup.")
     p_watch.add_argument("--dry-run", action="store_true", help="Print plan or scan counts without mutating index or host.")
     p_watch.add_argument("--json", action="store_true", help="Emit JSON output.")

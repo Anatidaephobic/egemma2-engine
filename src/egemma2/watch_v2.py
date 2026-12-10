@@ -314,6 +314,7 @@ class WatchConfig:
     dim: int = 256
     max_minutes: float = 10.0  # Zero is uncapped and does not retry CPU holds.
     allow_on_battery: bool = False
+    include_system: bool = False  # Opt in to OS trees and app/framework bundles.
     first_share_chunks: int = 25
     extraction_slow_seconds: float = 10.0
     extraction_timeout_seconds: float = 45.0
@@ -546,11 +547,14 @@ def scan_and_reconcile(
     scope: str = "personal",
     quarantine: Optional[fs_guards.ExtractionQuarantine] = None,
     helper_available: bool = False,
+    include_system: bool = False,
 ) -> ScanSummary:
     """Synchronous compatibility adapter. Timed Watch does not materialize this list."""
     _migrate_gist_identities(store)
     journal_dir = quarantine._state_dir if quarantine is not None else Path("/dev/null")
-    policies = _watch_discovery.configured_policies(roots, scope, store.db_path, journal_dir)
+    policies = _watch_discovery.configured_policies(
+        roots, scope, store.db_path, journal_dir, include_system=include_system,
+    )
     quarantine_check = quarantine.is_quarantined if quarantine is not None else lambda _: False
     items = []
     moves = deletes = pruned = 0
@@ -611,7 +615,9 @@ def preview_watch(config: WatchConfig, *, clock_fn: Callable[[], float] = time.m
     budget = _slice_budget(config)
     started = clock_fn()
     deadline = started + budget if budget else None
-    policies = _watch_discovery.configured_policies(config.roots, config.scope, config.db_path, config.state_dir)
+    policies = _watch_discovery.configured_policies(
+        config.roots, config.scope, config.db_path, config.state_dir, include_system=config.include_system,
+    )
     stats = WatchStats(roots_partial=len(policies))
     skips: Counter[str] = Counter()
 
@@ -813,7 +819,9 @@ def run_watch_slice(
     phase_deadline: float | None = None
     cpu_sampler = _watch_cpu.CpuBusySampler(clock=clock, sleep=sleeper) if telemetry_fn is None else None
     head_limit = max(1, config.first_share_chunks)
-    policies = _watch_discovery.configured_policies(config.roots, config.scope, config.db_path, config.state_dir)
+    policies = _watch_discovery.configured_policies(
+        config.roots, config.scope, config.db_path, config.state_dir, include_system=config.include_system,
+    )
     stats = WatchStats(roots_partial=len(policies))
     failed: set[Path] = set()
     approved: dict[Path, DiscoveredFile] = {}

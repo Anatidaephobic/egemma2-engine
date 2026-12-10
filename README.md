@@ -100,7 +100,9 @@ egemma2 watch ~/Documents/notes --setup --dry-run --json
 
 With no paths, `egemma2 watch` scans `~/Documents`, not `/`. On local APFS, Watch saves its place **inside** a large directory and feeds newly discovered files to the index in small batches. You can search opening chunks before discovery finishes. Point later slices at the same roots, `--db`, and `--state-dir` to resume. Keep the database and state outside the scanned roots when possible so their own writes don’t invalidate a directory checkpoint. An interrupted crawl, denied directory, or disconnected volume is not treated as a deletion.
 
-`--dry-run` previews filesystem eligibility with the same time limit, in a throwaway database. It does not open the configured index or extraction journal, load the model, or save a checkpoint for a real run. Watch’s JSON separates roots complete, partial, or skipped (`roots_complete`, `roots_partial`, `roots_skipped`) from queued work, skip reasons, discovery time, and embedded chunk counts. A timed-out run with no embeddings is not necessarily done finding files. Unsupported filesystems are reported as partial in a timed run; an explicitly uncapped run can use a slower filesystem walk.
+`--dry-run` previews filesystem eligibility with the same time limit, in a throwaway database. It does not open the configured index or extraction journal, load the model, or save a checkpoint for a real run. Watch’s JSON separates roots complete, partial, or skipped (`roots_complete`, `roots_partial`, `roots_skipped`) from queued work, skip reasons, discovery time, and embedded chunk counts. A timed-out run with no embeddings is not necessarily done finding files.
+
+macOS system folders (`/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/sbin`, `/etc`) and app/framework bundles (`.app`, `.framework`, `.bundle`, `.kext`, `.pkg`) are skipped by default. Human-readable output says how many were skipped. `--include-system` indexes them like any other folder. Turning it off again stops new system-file indexing but does not remove system files already in the index. Even with that flag, Watch never indexes device, network, or duplicate APFS volume views; private system databases, swap, or root's home; `~/Library`; other users' homes; backups; document packages; or known secrets and caches. Unsupported filesystems are reported as partial in a timed run; an explicitly uncapped run can use a slower filesystem walk.
 
 Watch indexes the opening chunks first and backfills the rest as time and system conditions allow. If other work is using most of the Mac’s CPU capacity, Watch pauses indexing and checks again within the same time limit. If the Mac stays busy, Watch reports that the slice was deferred; a later run can resume any saved progress. Watch stops on battery by default (`--on-battery` opts in), in Low Power Mode, or under serious/critical thermal pressure.
 
@@ -243,7 +245,7 @@ Switch models via `--model <alias-or-repo>` or `export EGEMMA2_MODEL=...`:
 
 ## Verification
 
-The suite currently collects **356 tests**. Run the **343 weight-free tests** without loading the embedding model:
+The suite currently collects **397 tests**. Run the **384 weight-free tests** without loading the embedding model:
 
 ```bash
 uv run pytest -q --ignore=tests/test_engine.py --ignore=tests/test_v02_mlx_e2e.py

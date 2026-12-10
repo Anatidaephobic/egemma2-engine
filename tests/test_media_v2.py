@@ -493,7 +493,7 @@ def test_markdown_watch_eligibility_checks_unresolved_link_and_each_ancestor(mon
     assert read_candidates == [good]
     assert [unit.image_paths for unit in units] == [(good,)]
     assert seen == {
-        good: None, docs / "marked" / "image.png": "noindex", docs / "Example.app" / "image.png": "package",
+        good: None, docs / "marked" / "image.png": "noindex", docs / "Example.app" / "image.png": "system_package",
         docs / "state" / "image.png": "excluded", docs / "link.png": "symlink",
         docs / "via-link" / "good.png": "symlink", docs / ".env.diagram.png": "path_rule",
         docs / "stub.png": "dataless",

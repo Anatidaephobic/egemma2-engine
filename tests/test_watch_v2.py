@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import dataclasses
 import fcntl
 import hashlib
 import json
@@ -1945,3 +1946,29 @@ def test_text_probe_tap_evaluates_long_sequences_early_when_checkpointing(monkey
     assert np.array_equal(results[True][0], results[False][0])
     if results[True][1] is not None:
         assert np.array_equal(results[True][1], results[False][1])
+
+
+def test_watch_include_system_indexes_bundles_and_opt_out_stops_new_work(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0, include_system=True)
+    root = config.roots[0]
+    (root / "Tool.app" / "Contents").mkdir(parents=True)
+    help_md = root / "Tool.app" / "Contents" / "help.md"
+    help_md.write_text("Bundled application help explains printer setup steps.")
+    note = root / "note.md"
+    note.write_text("A personal note about the garden and seasonal planting.")
+
+    def paths():
+        with StoreV2(config.db_path) as store:
+            return {Path(p) for (p,) in store._conn.execute("SELECT path FROM files WHERE kind != 'folder'")}
+
+    stats = _run(config)
+    assert stats.discovery_skips.get("system_package", 0) == 0
+    assert {help_md, note} <= paths()
+
+    stats = _run(dataclasses.replace(config, include_system=False))
+    assert stats.discovery_skips.get("system_package") == 1
+    # Like any newly excluded path, an existing file is not treated as deleted (_confirmed_missing).
+    assert {help_md, note} <= paths()
+    (root / "Tool.app" / "Contents" / "new.md").write_text("A newly installed help page about scanner setup.")
+    _run(dataclasses.replace(config, include_system=False))
+    assert root / "Tool.app" / "Contents" / "new.md" not in paths()

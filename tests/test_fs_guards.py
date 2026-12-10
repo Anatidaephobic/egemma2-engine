@@ -234,13 +234,20 @@ def test_watch_eligibility_denies_home_and_system_views_without_io(tmp_path):
         (home / "Library" / "Notes", "home_library"),
         (home / "Backups.backupdb" / "Notes", "backup"),
         (Path("/Volumes/.timemachine/Mac/Notes"), "backup"),
-        (Path("/System/Volumes/Data/Users/Current/Documents"), "system_tree"),
-        (Path("//System/Volumes/Data/Users/Current/Documents"), "system_tree"),
-        (Path("/"), "system_tree"),
+        (Path("/System/Volumes/Data/Users/Current/Documents"), "virtual_tree"),
+        (Path("//System/Volumes/Data/Users/Current/Documents"), "virtual_tree"),
+        (Path("/dev/disk0"), "virtual_tree"),
+        (Path("/private/var/db/dslocal"), "private_system"),
+        (Path("/"), "container_root"),
+        (Path("/Users"), "container_root"),
     )
     with patch.object(guards.os, "lstat") as lstat, patch("builtins.open") as open_file:
         for root, reason in private:
             assert guards.WatchEligibility(root, home=home).check(root) == (reason, None)
+            # The system opt-in never lifts these views, homes, backups or container roots.
+            assert guards.WatchEligibility(root, home=home, include_system=True).check(root) == (reason, None)
+        for root in (Path("/System/Library"), Path("/Library/Documentation"), Path("/usr/share/man"), Path("/etc")):
+            assert guards.WatchEligibility(root, home=home).check(root) == ("system_tree", None)
         lstat.assert_not_called()
         open_file.assert_not_called()
     documents = home / "Documents"
@@ -605,3 +612,27 @@ def test_mlx_memory_caps_floor_and_large_headroom():
     assert guards.compute_mlx_memory_caps(100, 20, -30) == (100, 256 * mib)
     with pytest.raises(ValueError, match="resident_weights_bytes"):
         guards.compute_mlx_memory_caps(-1, 20, 100)
+
+
+def test_watch_eligibility_include_system_opt_in(tmp_path):
+    usr_share = Path("/usr/share")
+    if not usr_share.is_dir():
+        pytest.skip("needs a host /usr/share directory")
+    assert guards.WatchEligibility(usr_share).check(usr_share)[0] == "system_tree"
+    assert guards.WatchEligibility(usr_share, include_system=True).check(usr_share)[0] is None
+
+    root = tmp_path / "root"
+    for rel in ("Tool.app/Contents", "Kit.framework/Resources", "Report.pages", "Album.photoslibrary"):
+        (root / rel).mkdir(parents=True)
+    (root / "Tool.app" / "Contents" / "readme.md").write_text("Bundled help.")
+    (root / ".env.local").write_text("SECRET=1")
+    default = guards.WatchEligibility(root)
+    opted = guards.WatchEligibility(root, include_system=True)
+    assert default.check(root / "Tool.app" / "Contents" / "readme.md")[0] == "system_package"
+    assert default.check(root / "Kit.framework")[0] == "system_package"
+    assert opted.check(root / "Tool.app" / "Contents" / "readme.md")[0] is None
+    assert opted.check(root / "Kit.framework")[0] is None
+    # Document/library packages and secrets are not system files.
+    assert opted.check(root / "Report.pages")[0] == "package"
+    assert opted.check(root / "Album.photoslibrary")[0] == "package"
+    assert opted.check(root / ".env.local")[0] == "path_rule"

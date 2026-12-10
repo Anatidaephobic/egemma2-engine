@@ -20,12 +20,12 @@ _UNAVAILABLE = {"unreadable", "missing", "mount", "dataless"}
 
 
 def configured_policies(
-    roots: Iterable[Path | str], scope: str, db: Path, state: Path,
+    roots: Iterable[Path | str], scope: str, db: Path, state: Path, *, include_system: bool = False,
 ) -> dict[str, fs_guards.WatchEligibility]:
     associated = (db, *(db.with_name(db.name + suffix) for suffix in ("-wal", "-shm", "-journal", ".watch.lock")))
     policies = {}
     for root in roots:
-        policy = fs_guards.WatchEligibility(root, scope, associated, (state,))
+        policy = fs_guards.WatchEligibility(root, scope, associated, (state,), include_system=include_system)
         policies[str(policy.root)] = policy
     return policies
 

@@ -277,3 +277,35 @@ def test_legacy_index_still_accepts_single_files(tmp_path, monkeypatch, capsys):
     assert result["indexed"] == result["total_items"] == 1
     assert result["db_path"] == str(db.resolve())
     assert result["errors"] == []
+
+
+def test_watch_dry_run_reports_system_skips_and_include_system(tmp_path, capsys):
+    root = tmp_path / "root"
+    (root / "Tool.app" / "Contents").mkdir(parents=True)
+    (root / "Tool.app" / "Contents" / "help.md").write_text("Bundled application help text.")
+    (root / "note.md").write_text("A personal note about the garden.")
+    base = ["watch", str(root), "--dry-run", "--max-minutes", "0",
+            "--db", str(tmp_path / "index.db"), "--state-dir", str(tmp_path / "state")]
+
+    assert cli.main(base) == 0
+    out = capsys.readouterr()
+    assert "Dry run: 1 files discovered" in out.out
+    assert "system_package=1" in out.err and "--include-system" in out.err
+
+    assert cli.main([*base, "--include-system"]) == 0
+    out = capsys.readouterr()
+    assert "Dry run: 2 files discovered" in out.out
+    assert "--include-system" not in out.err
+
+    assert cli.main([*base, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["include_system"] is False
+    assert report["discovery_skips"]["system_package"] == 1
+
+
+def test_system_skip_notice_only_names_system_reasons():
+    assert cli._system_skip_notice({"dataless": 3, "package": 1}, False) is None
+    assert cli._system_skip_notice({"system_tree": 2}, True) is None
+    notice = cli._system_skip_notice({"system_tree": 2, "system_package": 1, "dataless": 4}, False)
+    assert notice is not None
+    assert "system_package=1, system_tree=2" in notice and "dataless" not in notice
