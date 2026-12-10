@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import gc
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -217,18 +218,23 @@ def load_image_input(source: Union[str, Path, Image.Image, bytes]) -> Image.Imag
     if isinstance(source, Image.Image):
         return source.convert("RGB")
     if isinstance(source, bytes):
-        return Image.open(io.BytesIO(source)).convert("RGB")
+        with Image.open(io.BytesIO(source)) as im:
+            return im.convert("RGB")
     if isinstance(source, Path):
-        return Image.open(source.expanduser()).convert("RGB")
+        with Image.open(source.expanduser()) as im:
+            return im.convert("RGB")
     s = str(source).strip()
     if s.startswith("data:"):
-        return Image.open(io.BytesIO(_decode_data_uri(s))).convert("RGB")
+        with Image.open(io.BytesIO(_decode_data_uri(s))) as im:
+            return im.convert("RGB")
     if s.startswith(("http://", "https://")):
         import urllib.request
 
         with urllib.request.urlopen(s, timeout=30) as resp:
-            return Image.open(io.BytesIO(resp.read())).convert("RGB")
-    return Image.open(Path(s).expanduser()).convert("RGB")
+            with Image.open(io.BytesIO(resp.read())) as im:
+                return im.convert("RGB")
+    with Image.open(Path(s).expanduser()) as im:
+        return im.convert("RGB")
 
 
 def _decode_audio_ffmpeg(
@@ -398,6 +404,82 @@ def _patch_embedding_gemma2_processor() -> None:
     EmbeddingGemma2Processor._egemma2_patched = True  # type: ignore[attr-defined]
 
 
+_TOKENIZER_IGNORED_CONFIG_KEYS = frozenset({
+    "tokenizer_class",
+    "extra_special_tokens",
+    "model_specific_special_tokens",
+    "backend",
+    "is_local",
+    "local_files_only",
+    "processor_class",
+})
+
+
+def _load_fast_tokenizer(path: Path) -> Any:
+    """Load the Rust tokenizers backend directly without slow Python BPE table rebuilds."""
+    tok_json = path / "tokenizer.json"
+    tok_cfg = path / "tokenizer_config.json"
+    if tok_json.is_file() and tok_cfg.is_file():
+        tcfg = json.loads(tok_cfg.read_text(encoding="utf-8"))
+        if tcfg.get("tokenizer_class") == "GemmaTokenizer" and tcfg.get("backend") == "tokenizers":
+            from transformers import TokenizersBackend
+
+            init_kwargs = {k: v for k, v in tcfg.items() if k not in _TOKENIZER_IGNORED_CONFIG_KEYS}
+            tok = TokenizersBackend(tokenizer_file=str(tok_json), **init_kwargs)
+            for key, val in (tcfg.get("model_specific_special_tokens") or {}).items():
+                if not hasattr(tok, key):
+                    setattr(tok, key, val)
+            extra = tcfg.get("extra_special_tokens")
+            if extra:
+                extras = list(extra.values()) if isinstance(extra, dict) else list(extra)
+                if extras:
+                    tok.add_special_tokens({"additional_special_tokens": extras})
+            return tok
+
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(path)
+
+
+def _load_fast_processor(path: Path, tokenizer: Any) -> Any:
+    """Assemble EmbeddingGemma2Processor around an existing tokenizer when available."""
+    proc_cfg = path / "processor_config.json"
+    if proc_cfg.is_file():
+        pcfg = json.loads(proc_cfg.read_text(encoding="utf-8"))
+        if pcfg.get("processor_class") == "EmbeddingGemma2Processor":
+            from mlx_vlm.models.embedding_gemma2.image_processing_embedding_gemma2 import (
+                EmbeddingGemma2ImageProcessor,
+            )
+            from mlx_vlm.models.embedding_gemma2.processing_embedding_gemma2 import (
+                EmbeddingGemma2Processor,
+            )
+            from mlx_vlm.models.embedding_gemma2.video_processing_embedding_gemma2 import (
+                EmbeddingGemma2VideoProcessor,
+            )
+            from transformers.models.gemma4.feature_extraction_gemma4 import (
+                Gemma4AudioFeatureExtractor,
+            )
+
+            audio_cfg = dict(pcfg.get("feature_extractor", {}))
+            sr = audio_cfg.get("sampling_rate", 16000)
+            for name in ("frame_length", "hop_length"):
+                if name in audio_cfg:
+                    audio_cfg[name + "_ms"] = audio_cfg[name] * 1000 / sr
+            return EmbeddingGemma2Processor(
+                feature_extractor=Gemma4AudioFeatureExtractor(**audio_cfg),
+                image_processor=EmbeddingGemma2ImageProcessor(**pcfg.get("image_processor", {})),
+                tokenizer=tokenizer,
+                video_processor=EmbeddingGemma2VideoProcessor(**pcfg.get("video_processor", {})),
+                image_seq_length=pcfg.get("image_seq_length", 280),
+                audio_seq_length=pcfg.get("audio_seq_length", 750),
+                audio_ms_per_token=pcfg.get("audio_ms_per_token", 40),
+            )
+
+    from mlx_vlm.utils import load_processor
+
+    return load_processor(path, add_detokenizer=False)
+
+
 def resolve_local_model_path(model_id: str) -> Path:
     """Resolve model path offline-first from Hugging Face cache before hitting the network."""
     direct = Path(model_id).expanduser()
@@ -464,6 +546,53 @@ def _install_vision_memory_optimizations(tower: Any) -> None:
         tower.encoder = _CheckpointedVisionEncoder(tower.encoder.layers).eval()
 
 
+class _CheckpointedSubSampleConvProjection(nn.Module):
+    """Evaluate audio subsampling conv blocks incrementally to bound peak Metal memory."""
+
+    def __init__(self, inner: nn.Module) -> None:
+        super().__init__()
+        self.inner = inner
+
+    def __call__(self, audio_mel: mx.array, mask: mx.array) -> tuple[mx.array, mx.array]:
+        x = mx.expand_dims(audio_mel, -1)
+        x, mask = self.inner.layer0(x, mask)
+        mx.eval(x, mask)
+        x, mask = self.inner.layer1(x, mask)
+        mx.eval(x, mask)
+        b, t, f, c = x.shape
+        x = self.inner.input_proj_linear(x.reshape(b, t, f * c))
+        mx.eval(x)
+        return x, mask
+
+
+class _CheckpointedConformerBlock(nn.Module):
+    """Evaluate a Conformer block eagerly so intermediates do not accumulate across 12 layers."""
+
+    def __init__(self, inner: nn.Module) -> None:
+        super().__init__()
+        self.inner = inner
+
+    def __call__(self, x: mx.array, mask: mx.array, causal_valid_mask: mx.array) -> mx.array:
+        h = self.inner(x, mask, causal_valid_mask)
+        mx.eval(h)
+        return h
+
+
+def _install_audio_memory_optimizations(tower: Any) -> None:
+    from mlx_vlm.models.gemma4.audio import AudioEncoder, ConformerBlock, SubSampleConvProjection
+
+    if type(tower) is not AudioEncoder:
+        return
+    if type(tower.subsample_conv_projection) is SubSampleConvProjection:
+        tower.subsample_conv_projection = _CheckpointedSubSampleConvProjection(
+            tower.subsample_conv_projection
+        ).eval()
+    tower.layers = [
+        _CheckpointedConformerBlock(block).eval() if type(block) is ConformerBlock else block
+        for block in tower.layers
+    ]
+
+
 class _TappedEncoderLayer(nn.Module):
     """Thin nn.Module wrapper around a TextModel layer to tap L02 mid-pass."""
 
@@ -476,6 +605,30 @@ class _TappedEncoderLayer(nn.Module):
         h = self.inner(x, mask, position_ids, per_layer_input)
         self._on_hidden(h)
         return h
+
+
+class _CheckpointedTextLayer(nn.Module):
+    """Bound the long-sequence lazy graph without changing attention or token coverage."""
+
+    def __init__(self, inner: nn.Module) -> None:
+        super().__init__()
+        self.inner = inner
+
+    def __call__(self, x: mx.array, mask: mx.array, position_ids: mx.array, per_layer_input: Any = None) -> mx.array:
+        h = self.inner(x, mask, position_ids, per_layer_input)
+        # Short sequences do not need the per-block synchronization overhead.
+        if h.shape[1] >= 512:
+            mx.eval(h)
+        return h
+
+
+def _install_text_memory_optimizations(model: Any) -> None:
+    from mlx_vlm.models.embedding_gemma2.language import TextModel
+
+    lm = getattr(model, "language_model", None)
+    if type(lm) is TextModel and lm.layers and not isinstance(lm.layers[0], _CheckpointedTextLayer):
+        # Preserve the upstream block and the existing Layer-2 probe tap verbatim.
+        lm.layers = [_CheckpointedTextLayer(layer).eval() for layer in lm.layers]
 
 
 class EmbeddingEngine:
@@ -492,10 +645,12 @@ class EmbeddingEngine:
         text_probe_path: Optional[Union[str, Path]] = None,
         text_role_probe_path: Optional[Union[str, Path]] = None,
         mask_social_wrappers: bool = False,
+        checkpoint_text_layers: bool = False,
     ) -> None:
         self.model_id = resolve_model_id(model_id)
         self.auto_upgrade = auto_upgrade
         self.clear_cache_after_call = clear_cache_after_call
+        self._checkpoint_text_layers = checkpoint_text_layers
         self.mask_social_wrappers = bool(mask_social_wrappers)
         self._probe_path: Optional[str] = str(Path(probe_path).expanduser().resolve()) if probe_path else None
         self._text_probe_path: Optional[str] = (
@@ -627,8 +782,28 @@ class EmbeddingEngine:
                     else None
                 )
                 buf.append((lid_probe, role_probe, lp, rp, tok_cnt))
+            if self._checkpoint_text_layers and int(h.shape[1]) >= 512:
+                to_eval = [p for _, _, lp, rp, _ in buf for p in (lp, rp) if p is not None]
+                if to_eval:
+                    mx.eval(*to_eval)
 
         lm.layers[TEXT_TAP_LAYER] = _TappedEncoderLayer(lm.layers[TEXT_TAP_LAYER], _on_hidden)
+
+    def _install_vision_cache_handoff(self, model: Any) -> None:
+        """Materialize projected vision embeddings and clear tower Metal cache before the backbone."""
+        if getattr(model, "vision_tower", None) is None or getattr(model, "embed_vision", None) is None:
+            return
+
+        def _handoff_get_image_features(pixel_values: mx.array, image_position_ids: mx.array) -> mx.array:
+            if model.vision_tower is None:
+                raise ValueError("Image and video inputs require vision_config")
+            out = model.embed_vision(model.vision_tower(pixel_values, image_position_ids))[0]
+            mx.eval(out)
+            if self.clear_cache_after_call:
+                mx.clear_cache()
+            return out
+
+        model.get_image_features = _handoff_get_image_features
 
     def _install_audio_probe_tap(self, model: Any) -> None:
         """Tap `model.audio_tower` inside `get_audio_features` so embedding audio classifies it for free."""
@@ -656,10 +831,18 @@ class EmbeddingEngine:
                     self._probe_capture_buffer.append((probe, probs, n))
 
             embedded = model.embed_audio(features)
-            return mx.concatenate(
+            out = mx.concatenate(
                 [embedded[i, :valid_len] for i, valid_len in enumerate(valid_lengths)],
                 axis=0,
             )
+            to_eval: list[mx.array] = [out]
+            if self._probe_capture_buffer:
+                to_eval.extend(p for _, p, _ in self._probe_capture_buffer if p is not None)
+            mx.eval(*to_eval)
+            del features, invalid, embedded, to_eval
+            if self.clear_cache_after_call:
+                mx.clear_cache()
+            return out
 
         model.get_audio_features = _tapped_get_audio_features
 
@@ -671,15 +854,14 @@ class EmbeddingEngine:
                 return
 
             if self._model is not None:
-                self.unload()
+                self.unload(keep_tokenizer=True)
 
             t0 = time.perf_counter()
             os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
             _patch_embedding_gemma2_processor()
 
             from mlx_vlm.embedding_loader import load_embedding_model
-            from mlx_vlm.utils import load_config, load_processor
-            from transformers import AutoTokenizer
+            from mlx_vlm.utils import load_config
 
             path = resolve_local_model_path(self.model_id)
             config = load_config(path)
@@ -700,6 +882,7 @@ class EmbeddingEngine:
                 if tower is None:
                     raise ValueError("The selected model has no audio tower")
                 mx.eval(tower.parameters())
+                _install_audio_memory_optimizations(tower)
                 model = SimpleNamespace(audio_tower=tower)
             elif mode == "text_probe_only":
                 # Early-exit at TEXT_TAP_LAYER (layers[:3]) skips 21/24 layers and projections (~158 MB).
@@ -714,13 +897,29 @@ class EmbeddingEngine:
                 vision_tower = getattr(model, "vision_tower", None)
                 if vision_tower is not None:
                     _install_vision_memory_optimizations(vision_tower)
+                    self._install_vision_cache_handoff(model)
+                audio_tower = getattr(model, "audio_tower", None)
+                if audio_tower is not None:
+                    _install_audio_memory_optimizations(audio_tower)
                 self._install_audio_probe_tap(model)
                 self._install_text_probe_tap(model)
-            if mode in ("text", "text_probe_only"):
-                tokenizer = AutoTokenizer.from_pretrained(path)
-                processor = None
+                if self._checkpoint_text_layers:
+                    _install_text_memory_optimizations(model)
+            gc.collect()
+            mx.clear_cache()
+
+            reuse_cached = self._model_path == path
+            if reuse_cached and self._tokenizer is not None:
+                tokenizer = self._tokenizer
             else:
-                processor = load_processor(path, add_detokenizer=False)
+                tokenizer = _load_fast_tokenizer(path)
+            if mode in ("text", "text_probe_only"):
+                processor = self._processor if reuse_cached else None
+            elif reuse_cached and self._processor is not None:
+                processor = self._processor
+                tokenizer = processor.tokenizer
+            else:
+                processor = _load_fast_processor(path, tokenizer)
                 tokenizer = processor.tokenizer
 
             self._model_path = path
@@ -745,13 +944,15 @@ class EmbeddingEngine:
             target = _merge_modes(self._active_mode, needed)
             self.load(target, force_reload=True)
 
-    def unload(self) -> None:
+    def unload(self, *, keep_tokenizer: bool = False) -> None:
         """Release model weights and clear MLX Metal buffer cache."""
         with self._lock:
             self._model = None
-            self._processor = None
-            self._tokenizer = None
             self._active_mode = None
+            if not keep_tokenizer:
+                self._processor = None
+                self._tokenizer = None
+                self._model_path = None
             gc.collect()
             mx.clear_cache()
 
@@ -883,8 +1084,10 @@ class EmbeddingEngine:
             for k, v in model_inputs.items()
             if k not in ("num_soft_tokens_per_image", "num_soft_tokens_per_video", "video_metadata")
         }
-        outputs = self._model(**mlx_inputs)
-        embeds = outputs.text_embeds
+        if hasattr(model_inputs, "clear"):
+            model_inputs.clear()
+        embeds = self._model(**mlx_inputs).text_embeds
+        del mlx_inputs
         pending_audio = self._probe_capture_buffer or []
         pending_text = self._text_probe_capture_buffer or []
         mx.eval(
@@ -893,7 +1096,7 @@ class EmbeddingEngine:
             *[p for _, _, lp, rp, _ in pending_text for p in (lp, rp) if p is not None],
         )
         arr = np.asarray(embeds.astype(mx.float32), dtype=np.float32)
-        del outputs, embeds, mlx_inputs
+        del embeds
         if self.clear_cache_after_call:
             mx.clear_cache()
         self._last_used_at = time.monotonic()
@@ -1087,6 +1290,50 @@ class EmbeddingEngine:
             self._last_text_probes = flat_text_probes
             return np.vstack(results)
 
+    def _prepare_images_for_processor(
+        self,
+        sources: Sequence[Union[str, Path, Image.Image, bytes]],
+        *,
+        max_soft_tokens: Optional[int],
+    ) -> tuple[list[Image.Image], list[Image.Image], bool]:
+        """Load and downscale images one at a time so multi-image batches never stack full-res RGB buffers."""
+        from mlx_vlm.models.embedding_gemma2.image_processing_embedding_gemma2 import (
+            EmbeddingGemma2ImageProcessor,
+        )
+        from mlx_vlm.models.gemma4.processing_gemma4 import get_aspect_ratio_preserving_size
+
+        ip = getattr(self._processor, "image_processor", None) if self._processor is not None else None
+        can_preresize = isinstance(ip, EmbeddingGemma2ImageProcessor) and bool(getattr(ip, "do_resize", False))
+        budget = 0
+        if can_preresize:
+            budget = max_soft_tokens if max_soft_tokens is not None else ip.max_soft_tokens
+            if budget not in VALID_SOFT_TOKENS:
+                can_preresize = False
+
+        images: list[Image.Image] = []
+        owned: list[Image.Image] = []
+        try:
+            for src in sources:
+                im = load_image_input(src)
+                if can_preresize:
+                    max_patches = budget * ip.pooling_kernel_size**2
+                    th, tw = get_aspect_ratio_preserving_size(
+                        im.height, im.width, ip.patch_size, max_patches, ip.pooling_kernel_size,
+                    )
+                    if (th, tw) != (im.height, im.width):
+                        resized = im.resize((tw, th), ip.resample)
+                        if im is not src:
+                            im.close()
+                        im = resized
+                images.append(im)
+                if im is not src:
+                    owned.append(im)
+        except Exception:
+            for im in owned:
+                im.close()
+            raise
+        return images, owned, can_preresize
+
     def _embed_single_multimodal(
         self,
         item: MultimodalItem,
@@ -1105,7 +1352,12 @@ class EmbeddingEngine:
             )
             return self._run_model(encoded, dim=dim)
 
-        images = [load_image_input(img) for img in item.images] if item.images else None
+        if item.images:
+            images, owned_images, pre_resized = self._prepare_images_for_processor(
+                item.images, max_soft_tokens=max_soft_tokens,
+            )
+        else:
+            images, owned_images, pre_resized = None, [], False
         audio_waves = [load_audio_input(a) for a in item.audio] if item.audio else []
 
         temp_dir: Optional[tempfile.TemporaryDirectory[str]] = None
@@ -1177,8 +1429,14 @@ class EmbeddingEngine:
                 ]
 
             proc_kwargs: dict[str, Any] = {"return_tensors": "mlx"}
-            if images is not None and max_soft_tokens is not None:
-                proc_kwargs["images_kwargs"] = {"max_soft_tokens": max_soft_tokens}
+            if images is not None:
+                img_kwargs: dict[str, Any] = {}
+                if max_soft_tokens is not None:
+                    img_kwargs["max_soft_tokens"] = max_soft_tokens
+                if pre_resized:
+                    img_kwargs["do_resize"] = False
+                if img_kwargs:
+                    proc_kwargs["images_kwargs"] = img_kwargs
             if videos is not None:
                 v_kwargs: dict[str, Any] = {
                     "fps": fps,
@@ -1198,8 +1456,14 @@ class EmbeddingEngine:
                 audio=audio,
                 **proc_kwargs,
             )
+            for im in owned_images:
+                im.close()
+            owned_images.clear()
+            del images, images_arg, audio_waves, audio
             return self._run_model(inputs, dim=dim)
         finally:
+            for im in owned_images:
+                im.close()
             if temp_dir is not None:
                 temp_dir.cleanup()
 

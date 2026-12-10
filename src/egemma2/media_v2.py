@@ -85,18 +85,28 @@ class VideoShotSegment:
 
 
 def deduplicate_video_frames(
-    frames: Iterable[VideoFrameCandidate], *, max_hamming: int = 4,
+    frames: Iterable[VideoFrameCandidate], *, max_hamming: int = 4, _close_discarded: bool = False,
 ) -> list[VideoShotSegment]:
     """Deduplicate time-ordered candidates against the last *kept* keyframe."""
     if not 0 <= max_hamming <= 64:
         raise ValueError("max_hamming must be in [0, 64]")
     shots: list[VideoShotSegment] = []
-    for frame in frames:
-        ahash = compute_ahash64(frame.image)
-        if shots and hamming_distance64(shots[-1].ahash, ahash) <= max_hamming:
-            shots[-1] = replace(shots[-1], loc_end=max(shots[-1].loc_end, frame.loc_end))
-        else:
-            shots.append(VideoShotSegment(frame.image, frame.loc_start, frame.loc_end, ahash))
+    pending_close: Image.Image | None = None
+    try:
+        for frame in frames:
+            if pending_close is not None and frame.image is not pending_close:
+                pending_close.close()
+                pending_close = None
+            ahash = compute_ahash64(frame.image)
+            if shots and hamming_distance64(shots[-1].ahash, ahash) <= max_hamming:
+                shots[-1] = replace(shots[-1], loc_end=max(shots[-1].loc_end, frame.loc_end))
+                if _close_discarded and isinstance(frame.image, Image.Image) and frame.image is not shots[-1].image:
+                    pending_close = frame.image
+            else:
+                shots.append(VideoShotSegment(frame.image, frame.loc_start, frame.loc_end, ahash))
+    finally:
+        if pending_close is not None:
+            pending_close.close()
     return shots
 
 
@@ -139,12 +149,15 @@ def sample_video_frames(
                     ok, frame = capture.read()
                     if not ok:
                         break
-                    image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    del frame
+                    image = Image.fromarray(rgb)
+                    del rgb
                     image.thumbnail((1280, 1280))
                     last_position = position
                 yield VideoFrameCandidate(image, start, min((i + 1) * interval_sec, duration))
 
-        return deduplicate_video_frames(candidates(), max_hamming=max_hamming)
+        return deduplicate_video_frames(candidates(), max_hamming=max_hamming, _close_discarded=True)
     finally:
         capture.release()
 

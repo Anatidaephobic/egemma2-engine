@@ -141,10 +141,12 @@ class _MLXPhaseEmbedder:
         if self._engine is None:
             from .engine import EmbeddingEngine
 
-            self._engine = EmbeddingEngine(model_id=self.model_id, mode=None, auto_upgrade=False)
+            self._engine = EmbeddingEngine(
+                model_id=self.model_id, mode=None, auto_upgrade=False, checkpoint_text_layers=True,
+            )
         if self._active_phase != phase:
             if self._active_phase is not None:
-                self._engine.unload()
+                self._engine.unload(keep_tokenizer=True)
             self._engine.load(phase)
             self._active_phase = phase
         return self._engine
@@ -201,7 +203,13 @@ class _MLXPhaseEmbedder:
 
     def unload(self) -> None:
         if self._engine is not None and self._engine.is_loaded:
-            self._engine.unload()
+            self._engine.unload(keep_tokenizer=True)
+        self._active_phase = None
+
+    def close(self) -> None:
+        if self._engine is not None:
+            self._engine.unload(keep_tokenizer=False)
+            self._engine = None
         self._active_phase = None
 
     def resident_weights_bytes(self, phase: str) -> int:
@@ -725,6 +733,7 @@ def run_watch_slice(
 
     def _ready(*, wait_for_cpu: bool = True) -> bool:
         """Check readiness, optionally waiting when all in-flight work has been saved."""
+        nonlocal active_phase
         if stats.held or stats.timed_out_slice or _deadline_reached():
             return False
         reading, decision = _poll_throttle()
@@ -733,6 +742,7 @@ def run_watch_slice(
                 return False  # Close extraction and save the cursor before polling again.
             wait_started = clock()
             active_embedder.unload()
+            active_phase = None
             try:
                 if on_cpu_wait is not None:
                     on_cpu_wait()
@@ -994,8 +1004,17 @@ def run_watch_slice(
                 if not _markdown_units(item, text):
                     work.cursor["vision"] = -1
             chunks = _text_chunks(item, text)
-            for idx in range(cursor, len(chunks)):
-                yield idx, partial(_text_input, item, chunks[idx])
+            del text
+            del chunks[:cursor]
+            chunks.reverse()
+            idx = cursor
+            while chunks:
+                chunk = chunks.pop()
+                fn = partial(_text_input, item, chunk)
+                del chunk
+                yield idx, fn
+                del fn
+                idx += 1
         elif phase == "vision" and item.kind in {"image", "screenshot"}:
             if cursor == 0:
                 yield 0, partial(_standalone_image, item)
@@ -1006,11 +1025,14 @@ def run_watch_slice(
             idx = cursor
             while shots:
                 shot = shots.pop()
-                yield idx, partial(
+                fn = partial(
                     _vision_input, item, "video", (shot.image,),
                     f"{_sha(item.path)}:{shot.loc_start}:{shot.ahash}",
                     start=shot.loc_start, end=shot.loc_end,
                 )
+                del shot
+                yield idx, fn
+                del fn
                 idx += 1
         elif phase == "vision" and item.kind == "html":
             if (
@@ -1153,6 +1175,7 @@ def run_watch_slice(
                         raise _SlicePaused
                     if make_chunk is not None:
                         chunks.append(make_chunk(sets_scale))
+                        make_chunk = None
                     cursor = idx + 1
         except _SlicePaused:
             paused = True
@@ -1241,15 +1264,39 @@ def run_watch_slice(
         probe_cache.clear()
 
     parity_checked = False
-    parity_text_active = False
+    active_phase: Optional[str] = None
     labels_left = _LABELS_PER_SLICE
     gists_left = _GISTS_PER_SLICE
 
+    def _unload_active() -> None:
+        nonlocal active_phase
+        if active_phase is not None:
+            active_embedder.unload()
+            active_phase = None
+
+    def _activate_phase(phase: str) -> None:
+        nonlocal active_phase
+        if active_phase == phase:
+            return
+        if active_phase is not None:
+            active_embedder.unload()
+            active_phase = None
+        _apply_caps(phase)
+        active_phase = phase
+
+    def _close_embedder() -> None:
+        nonlocal active_phase
+        if embedder is None and callable(getattr(active_embedder, "close", None)):
+            active_embedder.close()  # type: ignore[attr-defined]
+            active_phase = None
+        else:
+            _unload_active()
+
     def _ensure_parity() -> None:
-        nonlocal parity_checked, parity_text_active
+        nonlocal parity_checked
         if parity_checked:
             return
-        _apply_caps("text")
+        _activate_phase("text")
         _yield_gpu()
         golden = active_embedder.embed_texts([_GOLDEN_TEXT], dim=config.dim, task="Document")
         runtime, probes = getattr(active_embedder, "parity_versions", lambda: ("injected", {}))()
@@ -1257,10 +1304,10 @@ def run_watch_slice(
             np.asarray(golden).reshape(config.dim), model_id=config.model_id,
             runtime_version=runtime, probe_versions=probes,
         )
-        parity_checked = parity_text_active = True
+        parity_checked = True
 
     def _run_batch(items: list[DiscoveredFile], pending: list[_FileProgress], sets_scale: int) -> None:
-        nonlocal labels_left, gists_left, parity_text_active, phase_deadline
+        nonlocal labels_left, gists_left, phase_deadline
         dirs = {}
         if sets_scale:
             for item in items:
@@ -1288,12 +1335,8 @@ def run_watch_slice(
             if not _ready():
                 return
             _ensure_parity()
-            if phase != "text" and parity_text_active:
-                active_embedder.unload()
-                parity_text_active = False
-            if phase != "text" or not parity_text_active:
-                _apply_caps(phase)
-            if sets_scale:
+            _activate_phase(phase)
+            if sets_scale and (not stats.phase_order or stats.phase_order[-1] != phase):
                 stats.phase_order.append(phase)
             remaining_phases = sum(bool(file_work(p) or (p == "vision" and gists))
                                    for p in _PHASES[phase_idx + 1:])
@@ -1305,6 +1348,7 @@ def run_watch_slice(
                     # Yield the batch (not the slice) between work units to
                     # give vision and audio time even with a text backlog.
                     while not _phase_expired() and _ready():
+                        _activate_phase(phase)
                         if _run_file_phase(work, phase, sets_scale):
                             break
                     if _phase_expired():
@@ -1321,6 +1365,7 @@ def run_watch_slice(
                     label = directory.rel_label
                     key = _hash_key("v2|dir", config.model_id, config.dim, label)
                     if not store.has_vector(key):
+                        _activate_phase(phase)
                         _yield_gpu()
                         vec = active_embedder.embed_texts([label], dim=config.dim, task="Document")
                         store.upsert_vector(key, np.asarray(vec).reshape(config.dim), dtype="float16")
@@ -1333,12 +1378,11 @@ def run_watch_slice(
                     if not _ready():
                         return
                     if all(path not in failed and _eligible_now(item, path) for path in gist.image_paths):
+                        _activate_phase(phase)
                         _index_gist(item, gist, key)
                         gists_left -= 1
             finally:
                 phase_deadline = None
-                active_embedder.unload()
-                parity_text_active = False
 
     def _consume(scans: list[RootScan], stage: FileStage) -> bool:
         items = []
@@ -1426,7 +1470,7 @@ def run_watch_slice(
         quarantine = fs_guards.ExtractionQuarantine(config.state_dir)
         quarantine.recover_stale_sessions()
         store = stack.enter_context(StoreV2(db_path))
-        stack.callback(active_embedder.unload)
+        stack.callback(_close_embedder)
         store.ensure_compatible(config.model_id, config.dim)
         _migrate_gist_identities(store)
         state = WatchState(store)
@@ -1477,6 +1521,7 @@ def run_watch_slice(
                 # A tail observed a newer fingerprint. Give its new opening priority.
                 if any(state.has_files(scan) for scan in scans):
                     continue
+                _unload_active()
                 # Only now are moves in all configured roots reconciled.
                 began = clock()
                 for scan in scans:

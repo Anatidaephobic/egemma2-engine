@@ -106,7 +106,11 @@ Watch indexes the opening chunks first and backfills the rest as time and system
 
 For scheduled runs and native OCR/rendering, `watch --setup --json` builds `~/Applications/Egemma2Helper.app` with `/usr/bin/swiftc` and prints the setup plan. It does **not** create a signing identity, grant Full Disk Access, or install/start a job. Follow the printed instructions to sign with a local identity, grant access, preflight the requested roots, and install the LaunchAgent only if you want scheduled runs.
 
-**Rollout status:** The [on-AC M1 checkpoint](docs/DESIGN_V02.md#44-delivery-plan-resumable-whole-disk-discovery) passed using the installed helper, actual MLX, and two temporary roots. The first CLI hit took 5.15 s while one root was still incomplete. Watch resumed the same scan without re-embedding the committed shares, kept the renamed file’s chunk, and removed one confirmed deletion. This was a small fixture, not a whole-disk benchmark. Wider coverage still needs review; whole-disk defaults and optional reference indexing are **not enabled**. Known secrets, caches, packages, data-less placeholders, and protected folders are skips, not low-priority work. Watch composes Markdown images only from the document’s own directory and renders HTML from an isolated copy without local sibling assets.
+**Rollout status:** The [on-AC M1 checkpoint](docs/DESIGN_V02.md#44-delivery-plan-resumable-whole-disk-discovery) passed using the installed helper, actual MLX, and two temporary roots. The first CLI hit took 5.15 s while one root was still incomplete. Watch resumed the same scan without re-embedding the committed shares, kept the renamed file’s chunk, and removed one confirmed deletion. This was a small fixture, not a whole-disk benchmark.
+
+A read-only trial on five real folders verified directory and media resume without repeating committed embeddings. It also exposed a PDFKit response that disconnected the helper; the helper now repairs malformed PDF text before encoding it. A long-text memory fix preserved embeddings and passed a short profile, but the next 10-minute slice peaked at **1,560 MiB RSS** against the **1,350 MiB** budget with two roots still partial and source files unchanged. Follow-up profiling traced that climb to per-batch unloading reloading `GemmaTokenizer` 77 times; switching to direct `TokenizersBackend` reuse, retaining the active tower across consecutive same-phase batches, incremental audio/vision/long-text evaluation with tower cache clearing, and one-by-one image resizing reduced the serial M1 fixture to **961 MiB MLX / 752 MiB RSS** and passed multi-cycle reload and 30 s audio parity tests. In a fresh five-folder rerun, the first searchable record appeared after **6.06 s**. All seven measured slices stayed under the unchanged **1,350 MiB RSS** budget (peak **1,028 MiB**); Watch stopped on battery power during slice seven, with three roots complete, two partial, and 76 queued jobs. At that checkpoint the isolated index held 4,644 vectors, with no source changes or repeated vector upserts. The trial was accepted and closed early on that evidence; full corpus completion and the wider-root preflight were not verified. Default roots are unchanged, and wider coverage is **not enabled**.
+
+Known secrets, caches, packages, data-less placeholders, and protected folders are skips, not low-priority work. Watch composes Markdown images only from the document’s own directory and renders HTML from an isolated copy without local sibling assets.
 
 ### 6. Read-Only MCP Server (stdio)
 
@@ -233,19 +237,19 @@ Switch models via `--model <alias-or-repo>` or `export EGEMMA2_MODEL=...`:
 
 - **Deep indexing:** Structure-first splits for text, code, JSON/JSONL, and logs; deterministic FastCDC for oversized blocks; deduplicated vectors; and FTS5-only indexing for text that fails the prose gate. Standalone images stay pure visual vectors, while Markdown diagrams and visual documents can produce interleaved chunks. The macOS helper adds screenshot OCR, PDF extraction/rendering, and network-blocked WebKit snapshots.
 - **Hybrid search:** Per-bucket semantic calibration, FTS5 term coverage, directory context, and media-only search. The normalized SQLite index scans `float16` vectors exactly through 500,000 unique vectors, then uses a packed 1-bit shortlist with separate calibration sampling above that threshold.
-- **Watch:** Separate text, vision, and audio phases, plus opening-chunk indexing and resumable backfill. Watch skips dataless cloud placeholders, tracks file moves by inode, and quarantines stalled extractors. Phase separation limits resident weights, but inference needs additional memory: the serial M1 fixture measured a peak of about 1,071 MiB of MLX allocations across a watch slice, versus at most 857 MiB of active MLX allocations immediately after each load.
+- **Watch:** Separate text, vision, and audio phases, plus opening-chunk indexing and resumable backfill. Watch skips dataless cloud placeholders, tracks file moves by inode, and quarantines stalled extractors. Phase separation limits resident weights, but inference needs additional memory: the serial M1 fixture measured a peak of about 961 MiB of MLX allocations across a watch slice, versus at most 857 MiB of active MLX allocations immediately after each load.
 
 [DESIGN_V02.md](docs/DESIGN_V02.md) covers the algorithms, storage schema, and macOS design.
 
 ## Verification
 
-The suite currently collects **342 tests**. Run the **332 weight-free tests** without loading the embedding model:
+The suite currently collects **356 tests**. Run the **343 weight-free tests** without loading the embedding model:
 
 ```bash
 uv run pytest -q --ignore=tests/test_engine.py --ignore=tests/test_v02_mlx_e2e.py
 ```
 
-Run the **10 tests in the Apple Silicon hardware group** serially, in a fresh process with the watch fixture first so its peak RSS is not contaminated by other inference. The on-AC discovery checkpoint is skipped unless `EGEMMA2_VERIFY_WATCH_CHECKPOINT=1`, so a default run reports 9 passed and 1 skipped:
+Run the **13 tests in the Apple Silicon hardware group** serially, in a fresh process with the watch fixture first so its peak RSS is not contaminated by other inference. The on-AC discovery checkpoint is skipped unless `EGEMMA2_VERIFY_WATCH_CHECKPOINT=1`, so a default run reports 12 passed and 1 skipped:
 
 ```bash
 uv run pytest tests/test_v02_mlx_e2e.py tests/test_engine.py -q

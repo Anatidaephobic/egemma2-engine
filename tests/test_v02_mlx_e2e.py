@@ -248,6 +248,128 @@ def test_watch_store_ranking_and_mcp_on_mlx(
             f"watch process peak RSS {_format_memory(watch_rss)}; limit {WATCH_RSS_LIMIT_MIB:,} MiB"
         )
 
+def test_long_watch_text_materialization_preserves_embeddings():
+    """A long code-like input must not retain all 24 blocks' lazy intermediates."""
+    import mlx.core as mx
+
+    from egemma2.engine import EmbeddingEngine, _install_text_memory_optimizations
+
+    text = "\n".join(f"record_{i:03d} = ((value + 13) // 8) & mask  # bounded arithmetic" for i in range(96))
+    engine = EmbeddingEngine(model_id=MODEL_ID, mode="text")
+    try:
+        mx.reset_peak_memory()
+        reference = engine.embed_texts([text], task="Document", dim=DIM)
+        probes = [p.to_dict() for p in engine.last_text_probes]
+        unbounded_peak = mx.get_peak_memory()
+
+        _install_text_memory_optimizations(engine._model)
+        mx.reset_peak_memory()
+        actual = engine.embed_texts([text], task="Document", dim=DIM)
+        bounded_peak = mx.get_peak_memory()
+        np.testing.assert_array_equal(actual, reference)
+        assert [p.to_dict() for p in engine.last_text_probes] == probes
+        assert bounded_peak < unbounded_peak, (bounded_peak, unbounded_peak)
+        assert bounded_peak <= WATCH_MLX_PEAK_LIMIT_MIB * MIB
+    finally:
+        engine.unload()
+
+
+def test_audio_checkpointing_bounds_30s_window_and_preserves_embeddings():
+    """A full 30 s audio window must stay bounded and preserve exact embeddings and probes."""
+    import mlx.core as mx
+
+    from egemma2.engine import EmbeddingEngine
+
+    t = np.arange(30 * 16_000, dtype=np.float32) / 16_000
+    wav30 = (0.2 * np.sin(2.0 * np.pi * 440.0 * t) + 0.05 * np.sin(2.0 * np.pi * 880.0 * t)).astype(np.float32)
+    engine = EmbeddingEngine(model_id=MODEL_ID, mode="audio", checkpoint_text_layers=True)
+    try:
+        mx.reset_peak_memory()
+        actual = engine.embed_audio([wav30], dim=DIM)
+        bounded_peak = mx.get_peak_memory()
+        probes = [p.to_dict() for p in engine.last_audio_probes]
+
+        at = engine._model.audio_tower
+        at.subsample_conv_projection = at.subsample_conv_projection.inner
+        at.layers = [block.inner for block in at.layers]
+        lm = engine._model.language_model
+        lm.layers = [layer.inner for layer in lm.layers]
+        engine.clear_cache_after_call = False
+        mx.clear_cache()
+        mx.reset_peak_memory()
+        reference = engine.embed_audio([wav30], dim=DIM)
+        unbounded_peak = mx.get_peak_memory()
+
+        np.testing.assert_array_equal(actual, reference)
+        assert [p.to_dict() for p in engine.last_audio_probes] == probes
+        assert bounded_peak <= WATCH_MLX_PEAK_LIMIT_MIB * MIB
+        assert bounded_peak < unbounded_peak, (bounded_peak, unbounded_peak)
+    finally:
+        engine.unload()
+
+
+def test_multi_cycle_phase_switches_bound_rss_and_phys_footprint(tmp_path: Path):
+    """Repeated text/vision phase switches must keep RSS and phys_footprint flat."""
+    import ctypes
+    import resource
+
+    import mlx.core as mx
+
+    from egemma2.watch_v2 import _MLXPhaseEmbedder
+
+    class _RusageInfoV4(ctypes.Structure):
+        _fields_ = [
+            ("ri_uuid", ctypes.c_uint8 * 16), ("ri_user_time", ctypes.c_uint64), ("ri_system_time", ctypes.c_uint64),
+            ("ri_pkg_idle_wkups", ctypes.c_uint64), ("ri_interrupt_wkups", ctypes.c_uint64), ("ri_pageins", ctypes.c_uint64),
+            ("ri_wired_size", ctypes.c_uint64), ("ri_resident_size", ctypes.c_uint64), ("ri_phys_footprint", ctypes.c_uint64),
+            ("ri_proc_start_abstime", ctypes.c_uint64), ("ri_proc_exit_abstime", ctypes.c_uint64), ("ri_child_user_time", ctypes.c_uint64),
+            ("ri_child_system_time", ctypes.c_uint64), ("ri_child_pkg_idle_wkups", ctypes.c_uint64), ("ri_child_interrupt_wkups", ctypes.c_uint64),
+            ("ri_child_pageins", ctypes.c_uint64), ("ri_child_elapsed_abstime", ctypes.c_uint64), ("ri_diskio_bytesread", ctypes.c_uint64),
+            ("ri_diskio_byteswritten", ctypes.c_uint64), ("ri_cpu_time_qos_default", ctypes.c_uint64), ("ri_cpu_time_qos_maintenance", ctypes.c_uint64),
+            ("ri_cpu_time_qos_background", ctypes.c_uint64), ("ri_cpu_time_qos_utility", ctypes.c_uint64), ("ri_cpu_time_qos_legacy", ctypes.c_uint64),
+            ("ri_cpu_time_qos_user_initiated", ctypes.c_uint64), ("ri_cpu_time_qos_user_interactive", ctypes.c_uint64),
+            ("ri_billed_system_time", ctypes.c_uint64), ("ri_serviced_system_time", ctypes.c_uint64), ("ri_logical_writes", ctypes.c_uint64),
+            ("ri_lifetime_max_phys_footprint", ctypes.c_uint64), ("ri_instructions", ctypes.c_uint64), ("ri_cycles", ctypes.c_uint64),
+            ("ri_billed_energy", ctypes.c_uint64), ("ri_serviced_energy", ctypes.c_uint64), ("ri_interval_max_phys_footprint", ctypes.c_uint64),
+            ("ri_runnable_time", ctypes.c_uint64),
+        ]
+
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    libproc.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    libproc.proc_pid_rusage.restype = ctypes.c_int
+
+    def sample_memory() -> tuple[int, int]:
+        ru = _RusageInfoV4()
+        assert libproc.proc_pid_rusage(os.getpid(), 4, ctypes.byref(ru)) == 0
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, int(ru.ri_phys_footprint)
+
+    img_path = tmp_path / "cycle.png"
+    Image.new("RGB", (320, 320), "navy").save(img_path)
+
+    post_unload_limit = mx.get_active_memory() + 8 * MIB
+    rss_before, _ = sample_memory()
+    rss_cycle1 = phys_cycle1 = rss_cycle5 = phys_cycle5 = 0
+    embedder = _MLXPhaseEmbedder(MODEL_ID)
+    try:
+        for cycle in range(1, 6):
+            embedder.embed_texts([f"Cycle {cycle} opening note about coastal geology."], dim=DIM)
+            embedder.embed_images([img_path], dim=DIM)
+            embedder.embed_texts([f"Cycle {cycle} closing note about tidal currents."], dim=DIM)
+            embedder.unload()
+            rss_now, phys_now = sample_memory()
+            if cycle == 1:
+                rss_cycle1, phys_cycle1 = rss_now, phys_now
+            elif cycle == 5:
+                rss_cycle5, phys_cycle5 = rss_now, phys_now
+    finally:
+        embedder.close()
+
+    assert rss_cycle5 - rss_cycle1 <= 64 * MIB, (rss_cycle1, rss_cycle5)
+    assert phys_cycle5 - phys_cycle1 <= 64 * MIB, (phys_cycle1, phys_cycle5)
+    assert rss_cycle5 <= max(rss_before, WATCH_RSS_LIMIT_MIB * MIB), (rss_before, rss_cycle5)
+    assert mx.get_active_memory() <= post_unload_limit
+
+
 @pytest.mark.skipif(
     os.environ.get("EGEMMA2_VERIFY_WATCH_CHECKPOINT") != "1",
     reason="opt-in native Watch checkpoint; run separately on AC with the installed helper",

@@ -512,3 +512,139 @@ def test_folder_gist_eligibility_caps_and_placeholders():
     assert four.image_paths == tuple(paths[:4]) and four.max_soft_tokens == 70
     unit = media.build_folder_gist(paths[:2], readme_head="Readme", max_thumbnails=1)
     assert unit.image_paths == (paths[0],) and unit.prompt_text == "Readme <|image|>"
+
+
+def test_sample_video_frames_closes_discarded_frames_without_closing_kept(monkeypatch, tmp_path):
+    import cv2
+
+    path = tmp_path / "clip.mp4"
+    path.touch()
+    opened_images = []
+    real_fromarray = Image.fromarray
+
+    def tracking_fromarray(arr, *args, **kwargs):
+        img = real_fromarray(arr, *args, **kwargs)
+        opened_images.append(img)
+        return img
+
+    class Capture:
+        def __init__(self, _):
+            self.index = 0
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            return {cv2.CAP_PROP_FPS: 1, cv2.CAP_PROP_FRAME_COUNT: 4}[prop]
+
+        def set(self, prop, index):
+            self.index = int(index)
+            return True
+
+        def read(self):
+            arr = np.zeros((16, 16, 3), dtype=np.uint8)
+            if self.index >= 2:
+                arr[:, :8] = (255, 255, 255)
+            return True, arr
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(media.fs_guards, "is_dataless", lambda _p: False)
+    monkeypatch.setattr(cv2, "VideoCapture", Capture)
+    monkeypatch.setattr(Image, "fromarray", tracking_fromarray)
+
+    shots = media.sample_video_frames(path, interval_sec=0.5, max_frames=8)
+    assert len(opened_images) == 4  # positions 0, 1, 2, 3 (half-second repeats reuse cached frame)
+    assert [(s.loc_start, s.loc_end) for s in shots] == [(0.0, 2.0), (2.0, 4.0)]
+    kept = {id(s.image) for s in shots}
+    for shot in shots:
+        assert shot.image.getpixel((0, 0)) is not None
+    for img in opened_images:
+        if id(img) not in kept:
+            with pytest.raises(ValueError, match="closed image"):
+                _ = img.im
+
+
+def test_load_image_input_closes_handles_and_preresize_matches_processor(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from mlx_vlm.models.embedding_gemma2.image_processing_embedding_gemma2 import (
+        EmbeddingGemma2ImageProcessor,
+    )
+
+    from egemma2.engine import EmbeddingEngine, load_image_input
+
+    opened_handles = []
+    real_open = Image.open
+
+    def tracked_open(fp, *args, **kwargs):
+        handle = real_open(fp, *args, **kwargs)
+        opened_handles.append(handle)
+        return handle
+
+    rng = np.random.default_rng(7)
+    specs = [
+        (1080, 1920), (300, 400), (1, 50), (3, 120), (640, 480), (480, 640),
+        (512, 512), (240, 320), (720, 1280), (96, 144), (200, 100), (150, 250),
+    ]
+    sources = []
+    caller_imgs = []
+    baseline_imgs = []
+    for i, (h, w) in enumerate(specs):
+        arr = rng.integers(0, 255, (h, w, 3), dtype=np.uint8)
+        im = Image.fromarray(arr)
+        baseline_imgs.append(im)
+        if i % 3 == 0:
+            p = tmp_path / f"img_{i}.png"
+            im.save(p)
+            sources.append(p)
+        elif i % 3 == 1:
+            rgba = im.convert("RGBA")
+            caller_imgs.append(rgba)
+            sources.append(rgba)
+            baseline_imgs[-1] = rgba.convert("RGB")
+        else:
+            import io
+
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            sources.append(buf.getvalue())
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Image, "open", tracked_open)
+        first_loaded = load_image_input(sources[0])
+        assert len(opened_handles) == 1 and opened_handles[0].fp is None
+        first_loaded.close()
+
+    ip = EmbeddingGemma2ImageProcessor(
+        patch_size=16,
+        max_soft_tokens=280,
+        pooling_kernel_size=3,
+        resample=3,
+        do_convert_rgb=True,
+        do_resize=True,
+        do_rescale=True,
+        rescale_factor=1.0 / 255.0,
+        do_normalize=False,
+        image_mean=[0.0, 0.0, 0.0],
+        image_std=[1.0, 1.0, 1.0],
+    )
+    engine = EmbeddingEngine(mode=None, auto_upgrade=False)
+    engine._processor = SimpleNamespace(image_processor=ip)
+
+    for budget in (70, 280):
+        images, owned, pre_resized = engine._prepare_images_for_processor(sources, max_soft_tokens=budget)
+        assert pre_resized is True
+        assert len(images) == 12
+        ref = ip.preprocess(baseline_imgs, do_resize=True, max_soft_tokens=budget, return_tensors="np")
+        opt = ip.preprocess(images, do_resize=False, max_soft_tokens=budget, return_tensors="np")
+        for key in ref:
+            if isinstance(ref[key], np.ndarray):
+                assert np.array_equal(opt[key], ref[key]), (budget, key)
+            else:
+                assert opt[key] == ref[key], (budget, key)
+        for im in owned:
+            im.close()
+        for caller_im in caller_imgs:
+            assert caller_im.getpixel((0, 0)) is not None

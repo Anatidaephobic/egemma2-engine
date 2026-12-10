@@ -1321,3 +1321,31 @@ def test_cli_watch_reports_cpu_deferral(tmp_path, monkeypatch, capsys, as_json):
     else:
         assert "Mac is busy" in captured.err
         assert "deferred: Mac stayed busy" in captured.out
+
+
+def test_watch_reuses_active_phase_across_consecutive_same_phase_batches(tmp_path):
+    root_a, root_b = tmp_path / "root_a", tmp_path / "root_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    for root in (root_a, root_b):
+        for i in range(12):
+            (root / f"note-{i:02d}.md").write_text(
+                f"Document {root.name} item {i} records reproducible observations across batches."
+            )
+
+    embedder = _FakePhaseEmbedder(dim=32)
+    stats = run_watch_slice(
+        WatchConfig(
+            roots=(root_a, root_b),
+            db_path=tmp_path / "reuse.db",
+            state_dir=tmp_path / "state",
+            dim=32,
+        ),
+        embedder=embedder,
+        telemetry_fn=dict,
+    )
+    assert stats.roots_complete == 2
+    assert stats.chunks_embedded_pass1 == 24
+    assert stats.phase_order == ["text"]
+    assert [phase for phase, _, _ in stats.mlx_caps_applied] == ["text"]
+    assert embedder.unload_count == 1
