@@ -648,3 +648,115 @@ def test_load_image_input_closes_handles_and_preresize_matches_processor(monkeyp
             im.close()
         for caller_im in caller_imgs:
             assert caller_im.getpixel((0, 0)) is not None
+
+
+def _cached_snapshot_or_skip() -> Path:
+    from egemma2.engine import DEFAULT_MODEL_ID, resolve_local_model_path
+
+    try:
+        snap = resolve_local_model_path(DEFAULT_MODEL_ID)
+    except Exception:
+        pytest.skip("Local EmbeddingGemma 2 HF snapshot not available")
+    if not (snap / "tokenizer.json").is_file() or not (snap / "processor_config.json").is_file():
+        pytest.skip("Local EmbeddingGemma 2 HF snapshot incomplete")
+    return snap
+
+
+def test_fast_tokenizer_and_processor_match_upstream_pretrained():
+    from mlx_vlm.utils import load_processor
+    from transformers import AutoTokenizer
+
+    from egemma2.engine import (
+        _load_fast_processor,
+        _load_fast_tokenizer,
+        _patch_embedding_gemma2_processor,
+    )
+
+    snap = _cached_snapshot_or_skip()
+    _patch_embedding_gemma2_processor()
+
+    fast_tok = _load_fast_tokenizer(snap)
+    ref_tok = AutoTokenizer.from_pretrained(snap)
+    assert fast_tok.padding_side == ref_tok.padding_side
+    assert fast_tok.model_max_length == ref_tok.model_max_length
+    for attr in (
+        "bos_token_id", "eos_token_id", "pad_token_id", "unk_token_id",
+        "image_token_id", "audio_token_id", "video_token_id",
+    ):
+        assert getattr(fast_tok, attr) == getattr(ref_tok, attr), attr
+
+    corpus = [
+        "Hello world",
+        "Análise local em português",
+        "日本語のテスト",
+        "def f(x): return x + 1",
+        "Caption <|image|> audio <|audio|> clip <|video|>",
+    ]
+    fast_enc = fast_tok(corpus, padding=True, truncation=True, max_length=8192, return_tensors="np")
+    ref_enc = ref_tok(corpus, padding=True, truncation=True, max_length=8192, return_tensors="np")
+    assert np.array_equal(fast_enc["input_ids"], ref_enc["input_ids"])
+    assert np.array_equal(fast_enc["attention_mask"], ref_enc["attention_mask"])
+
+    fast_proc = _load_fast_processor(snap, fast_tok)
+    ref_proc = load_processor(snap, add_detokenizer=False)
+    img = Image.fromarray(np.random.default_rng(11).integers(0, 255, (48, 64, 3), dtype=np.uint8))
+    wave = (0.2 * np.sin(2 * np.pi * 440.0 * np.arange(16000) / 16000.0)).astype(np.float32)
+
+    fast_mm = fast_proc(
+        text=["Caption <|image|> and audio <|audio|>"],
+        images=[[img]],
+        audio=[wave],
+        return_tensors="np",
+    )
+    ref_mm = ref_proc(
+        text=["Caption <|image|> and audio <|audio|>"],
+        images=[[img]],
+        audio=[wave],
+        return_tensors="np",
+    )
+    for key in ("input_ids", "attention_mask", "pixel_values", "image_position_ids", "input_features"):
+        assert np.array_equal(fast_mm[key], ref_mm[key]), key
+
+
+def test_preresize_through_real_processor_matches_raw_resize():
+    from egemma2.engine import (
+        EmbeddingEngine,
+        _load_fast_processor,
+        _load_fast_tokenizer,
+        _patch_embedding_gemma2_processor,
+    )
+
+    snap = _cached_snapshot_or_skip()
+    _patch_embedding_gemma2_processor()
+    proc = _load_fast_processor(snap, _load_fast_tokenizer(snap))
+
+    engine = EmbeddingEngine(mode=None, auto_upgrade=False)
+    engine._processor = proc
+
+    rng = np.random.default_rng(19)
+    raw_imgs = [
+        Image.fromarray(rng.integers(0, 255, (h, w, 3), dtype=np.uint8))
+        for h, w in [(1, 50), (3, 120), (300, 500), (800, 1200)]
+    ]
+    prompt = " ".join(["<|image|>"] * len(raw_imgs))
+    for budget in (70, 280):
+        pre_imgs, owned, pre_resized = engine._prepare_images_for_processor(raw_imgs, max_soft_tokens=budget)
+        assert pre_resized is True
+        try:
+            opt = proc(
+                text=[prompt],
+                images=[pre_imgs],
+                images_kwargs={"max_soft_tokens": budget, "do_resize": False},
+                return_tensors="np",
+            )
+            ref = proc(
+                text=[prompt],
+                images=[raw_imgs],
+                images_kwargs={"max_soft_tokens": budget},
+                return_tensors="np",
+            )
+            for key in ("input_ids", "attention_mask", "pixel_values", "image_position_ids"):
+                assert np.array_equal(opt[key], ref[key]), (budget, key)
+        finally:
+            for im in owned:
+                im.close()

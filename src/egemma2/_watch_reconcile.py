@@ -111,6 +111,7 @@ def collect_vectors(store: StoreV2, *, limit: int = 128) -> tuple[int, bool]:
 
 def review_files(
     store: StoreV2, root: Path, scope: str, after: str, coverage: _Coverage, *, limit: int = 64,
+    stale_gist: Callable[[int, Path, int], bool] | None = None,
 ) -> tuple[str, int, int, bool]:
     """Review a keyset page after moves; return cursor, deletions, GC count, and EOF."""
     prefix = str(root).rstrip("/") + "/"
@@ -126,7 +127,9 @@ def review_files(
         actual = Path(name)
         if kind == "folder":  # Virtual .folder_gist has no corresponding directory entry.
             actual, dev = actual.parent, gist_device
-        if not _confirmed_missing(actual, root, coverage, dev):
+        if not _confirmed_missing(actual, root, coverage, dev) and not (
+            kind == "folder" and dev is not None and stale_gist and stale_gist(fid, actual, dev)
+        ):
             continue
         with (nullcontext() if store._conn.in_transaction else store._conn):
             remember_file_vectors(store, fid)

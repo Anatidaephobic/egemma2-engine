@@ -19,7 +19,7 @@ from .engine import (
     ModalityMode,
     MultimodalItem,
 )
-from .watch_v2 import InteractiveGPUGate
+from .watch_v2 import InteractiveGPUGate, default_interactive_lock_path
 
 
 class OpenAIEmbeddingRequest(BaseModel):
@@ -139,7 +139,7 @@ def create_app(
         mode=mode if preload else None,
         auto_upgrade=auto_upgrade,
     )
-    gate = gpu_gate or InteractiveGPUGate()
+    gate = gpu_gate if gpu_gate is not None else InteractiveGPUGate(default_interactive_lock_path())
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

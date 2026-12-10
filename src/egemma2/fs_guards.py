@@ -556,11 +556,25 @@ class ExtractionQuarantine:
             if started:
                 self._write(self._extracting, [r for r in records if r not in started])
 
-    def is_quarantined(self, path: PathLike) -> bool:
-        """Return whether the current version is quarantined; discard obsolete entries."""
+    def is_quarantined(self, path: PathLike, *, case_alias: os.stat_result | None = None) -> bool:
+        """Check this version, optionally recognizing a synthesized case-insensitive name."""
         key = _canonical_entry_path(path)
         with self._locked():
             records = self._read(self._quarantine)
+            if case_alias is not None:
+                for record in records:
+                    if record.path == key or record.path.casefold() != key.casefold():
+                        continue
+                    if (record.mtime, record.size) != (case_alias.st_mtime_ns, case_alias.st_size):
+                        continue
+                    try:
+                        alias = Path(record.path).lstat()
+                    except FileNotFoundError:
+                        continue  # Distinct spelling on a case-sensitive filesystem.
+                    except OSError:
+                        return True  # An unverified alias of a quarantined version is unsafe.
+                    if (alias.st_dev, alias.st_ino) == (case_alias.st_dev, case_alias.st_ino):
+                        return True
             if not any(r.path == key for r in records):
                 return False
             try:

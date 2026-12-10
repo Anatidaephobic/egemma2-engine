@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import builtins
+import fcntl
+import hashlib
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -28,7 +33,9 @@ from egemma2.watch_v2 import (
 
 
 @pytest.fixture(autouse=True)
-def _no_real_helper(monkeypatch):
+def _no_real_helper(monkeypatch, tmp_path):
+    monkeypatch.setenv("EGEMMA2_INTERACTIVE_LOCK", str(tmp_path / "interactive.lock"))
+
     def not_installed():
         raise FileNotFoundError("Egemma2Helper.app is not installed")
 
@@ -44,6 +51,7 @@ class _FakePhaseEmbedder:
         self.phases: list[str] = []
         self.text_calls: list[list[str]] = []
         self.image_calls: list[list[Any]] = []
+        self.image_prompts: list[list[str] | None] = []
         self.audio_calls: list[int] = []
         self.last_text_probes = []
         self.last_audio_probes = []
@@ -64,6 +72,7 @@ class _FakePhaseEmbedder:
     def embed_images(self, images, *, texts=None, dim: int = 256, max_soft_tokens=None) -> np.ndarray:
         self.phases.append("vision")
         self.image_calls.append(list(images))
+        self.image_prompts.append(list(texts) if texts is not None else None)
         for image in images:
             for candidate in image if isinstance(image, (tuple, list)) else (image,):
                 if isinstance(candidate, Path):
@@ -85,7 +94,7 @@ class _FakePhaseEmbedder:
 
 
 def test_interactive_gpu_gate_and_server_integration():
-    gate = InteractiveGPUGate()
+    gate = InteractiveGPUGate(lock_path=None)
     assert not gate.is_busy
     assert gate.yield_if_busy(0.05) is False
 
@@ -118,6 +127,95 @@ def test_interactive_gpu_gate_and_server_integration():
 
     app = create_app(idle_timeout=0, gpu_gate=gate)
     assert app.state.gpu_gate is gate
+
+
+def test_interactive_gpu_gate_waits_for_separate_process(tmp_path):
+    path = tmp_path / "interactive.lock"
+    gate = InteractiveGPUGate(path)
+    assert gate.yield_if_busy() is False and not path.exists()
+    script = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from egemma2.watch_v2 import InteractiveGPUGate\n"
+        "with InteractiveGPUGate(Path(sys.argv[1])).interactive():\n"
+        "    print('ready', flush=True)\n"
+        "    time.sleep(0.6)\n"
+    )
+    with subprocess.Popen([sys.executable, "-c", script, str(path)], stdout=subprocess.PIPE, text=True) as child:
+        try:
+            assert child.stdout.readline().strip() == "ready"
+            t0 = time.monotonic()
+            assert gate.yield_if_busy(0.25) is True
+            assert 0.2 <= time.monotonic() - t0 < 0.6
+            assert child.wait(timeout=5) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+    t0 = time.monotonic()
+    assert gate.yield_if_busy(0.25) is False
+    assert time.monotonic() - t0 < 0.05
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_interactive_gpu_gate_shares_one_lock_for_overlapping_requests(tmp_path):
+    path = tmp_path / "interactive.lock"
+    gate, watcher = InteractiveGPUGate(path), InteractiveGPUGate(path)
+    ready, done = threading.Event(), threading.Event()
+
+    def request() -> None:
+        with gate.interactive():
+            ready.set()
+            done.wait(timeout=5)
+
+    thread = threading.Thread(target=request)
+    with patch.object(fcntl, "flock", wraps=fcntl.flock) as flock:
+        with gate.interactive():
+            thread.start()
+            assert ready.wait(timeout=5)
+            assert gate.in_flight == 2
+        try:
+            assert gate.in_flight == 1
+            assert watcher.yield_if_busy(0) is True
+        finally:
+            done.set()
+            thread.join(timeout=5)
+        assert not thread.is_alive()
+        serve_fd = flock.call_args_list[0].args[0]
+        assert [call.args[1] for call in flock.call_args_list if call.args[0] == serve_fd] == [
+            fcntl.LOCK_SH | fcntl.LOCK_NB, fcntl.LOCK_UN,
+        ]
+        assert watcher.yield_if_busy(0) is False
+        assert gate._fd is None and watcher._fd is None
+
+
+def test_default_interactive_lock_path_ignores_blank_override(monkeypatch):
+    monkeypatch.setenv("EGEMMA2_INTERACTIVE_LOCK", "   ")
+    default_path = watch_v2.default_interactive_lock_path()
+    assert default_path.name == f"egemma2-interactive-{os.getuid()}.lock"
+
+
+def test_interactive_gpu_gate_rejects_non_file(tmp_path):
+    fifo = tmp_path / "not-a-file"
+    os.mkfifo(fifo)
+    with InteractiveGPUGate(fifo).interactive():
+        assert not InteractiveGPUGate(fifo).yield_if_busy(0)
+
+
+def test_interactive_gpu_gate_unwritable_lock_is_best_effort(tmp_path, monkeypatch):
+    path = tmp_path / "interactive.lock"
+    real_open = os.open
+
+    def denied_lock(file, *args, **kwargs):
+        if file == path:
+            raise PermissionError("unwritable lock directory")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", denied_lock)
+    gate = InteractiveGPUGate(path)
+    with gate.interactive():
+        assert gate.in_flight == 1
+        assert InteractiveGPUGate(path).yield_if_busy() is False
+    assert gate.yield_if_busy() is False
 
 
 def test_scan_and_reconcile_guardrails_moves_and_orphan_gc(tmp_path, monkeypatch):
@@ -460,6 +558,17 @@ def _run(config, embedder=None, **kwargs):
     )
 
 
+def test_server_and_watch_default_gate_counts_yields(tmp_path, monkeypatch):
+    path = tmp_path / "interactive.lock"
+    monkeypatch.setenv("EGEMMA2_INTERACTIVE_LOCK", str(path))
+    config = _watch_config(tmp_path, gpu_yield_timeout=0)
+    (config.roots[0] / "guide.txt").write_text("A document with enough words for a vector.")
+    app = create_app(idle_timeout=0)
+    with app.state.gpu_gate.interactive():
+        assert _run(config).yields_to_interactive > 0
+    assert _run(config).yields_to_interactive == 0
+
+
 class _WatchClock:
     def __init__(self):
         self.now = 0.0
@@ -471,6 +580,289 @@ class _WatchClock:
     def sleep(self, seconds):
         self.sleeps.append(seconds)
         self.now += seconds
+
+
+def _forbid_file_open(monkeypatch, path):
+    def guarded(real_open):
+        def check(file, *args, **kwargs):
+            if isinstance(file, (str, Path)) and Path(file) == path:
+                pytest.fail(f"opened an ineligible file: {path}")
+            return real_open(file, *args, **kwargs)
+        return check
+
+    monkeypatch.setattr(builtins, "open", guarded(builtins.open))
+    monkeypatch.setattr(Path, "open", guarded(Path.open))
+
+
+def test_watch_gist_uses_readme_head_and_tracks_edits(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    image = root / "photo.jpg"
+    image.write_bytes(b"photo")
+    (root / "README.txt").write_text("Do not select this lower priority description.")
+    readme = root / "ReadMe"
+    start = b"  A\tfolder  introduction with\n useful words and a bad byte \xff."
+    readme.write_bytes(start.ljust(4096, b" ") + b" Tailfindme remains in the full primary README.")
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    gist_path = root / ".folder_gist"
+    prompt = "vault A folder introduction with useful words and a bad byte \ufffd. <|image|>"
+    assert embedder.image_prompts == [None, [prompt]]
+    assert embedder.image_calls[-1] == [(image,)]
+    with StoreV2(config.db_path) as store:
+        (old,) = store.get_neighbor_chunks(gist_path, 0)
+        assert old.centering_bucket == "folder_gist"
+        assert store.search_fts("tailfindme")
+
+    # Change only the tail: identical prompt, different README dependency stamp.
+    with readme.open("ab") as file:
+        file.write(b" Longer tail.")
+    _run(config, embedder)
+    assert embedder.image_prompts == [None, [prompt], [prompt]]
+    with StoreV2(config.db_path) as store:
+        (new,) = store.get_neighbor_chunks(gist_path, 0)
+        assert new.chunk_key != old.chunk_key and not store.has_vector(old.chunk_key)
+
+    readme.unlink()
+    (root / "README.txt").unlink()
+    _run(config, embedder)
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(gist_path) is None
+        assert not store.has_vector(new.chunk_key)
+
+
+@pytest.mark.parametrize("image_count", [0, 1])
+def test_watch_gist_readme_requires_visual_and_caps_head(tmp_path, image_count):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    caption = "A visual project with many words. " * 50
+    (root / "readME.Markdown").write_text(caption)
+    if image_count:
+        (root / "photo.jpg").write_bytes(b"photo")
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    assert embedder.image_prompts == (
+        [None, [f"vault {caption[:600].strip()} <|image|>"]] if image_count else []
+    )
+
+
+@pytest.mark.parametrize("count", [1, 4])
+@pytest.mark.parametrize("unusable_readme", [None, b"", b"\x00binary words"])
+def test_watch_gist_without_readme_matches_legacy_key(tmp_path, count, unusable_readme):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    paths = [root / f"photo-{i}.jpg" for i in range(count)]
+    if unusable_readme is not None:
+        (root / "README.md").write_bytes(unusable_readme)
+    for path in paths:
+        path.write_bytes(path.name.encode())
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    with StoreV2(config.db_path) as store:
+        chunks = store.get_neighbor_chunks(root / ".folder_gist", 0)
+        if count == 1:
+            assert chunks == [] and embedder.image_prompts == [None]
+        else:
+            stamps = []
+            for path in paths:
+                st = path.lstat()
+                stamps.append([str(path), st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino])
+            prompt = "vault <|image|> <|image|> <|image|> <|image|>"
+            seed = json.dumps([prompt, 70, stamps])
+            legacy = hashlib.sha256(f"v2|gist|{config.model_id}|d{config.dim}|{seed}".encode()).hexdigest()[:32]
+            assert [ch.chunk_key for ch in chunks] == [legacy]
+            assert embedder.image_prompts == [None] * 4 + [[prompt]]
+
+
+@pytest.mark.parametrize("with_readme", [True, False])
+def test_watch_reconciles_gist_after_losing_visuals(tmp_path, with_readme):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    (root / "notes.md").write_text("This file remains searchable after the gist disappears.")
+    count = 1 if with_readme else 4
+    for i in range(count):
+        (root / f"visual-{i}.jpg").write_bytes(f"photo {i}".encode())
+    if with_readme:
+        (root / "README.md").write_text("The rationale for this project is quasars.")
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    gist = root / ".folder_gist"
+    with StoreV2(config.db_path) as store:
+        (chunk,) = store.get_neighbor_chunks(gist, 0)
+        assert store.has_vector(chunk.chunk_key)
+
+    (root / "visual-0.jpg").unlink()
+    if with_readme:
+        (root / "README.md").unlink()
+    _run(config, embedder)
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(gist) is None
+        assert not store.has_vector(chunk.chunk_key)
+        assert not store.search_fts("quasar")
+        assert store.get_file(root / "notes.md") is not None
+
+
+@pytest.mark.parametrize("reason,count", [("dataless", 1), ("symlink", 4), ("quarantined", 1)])
+def test_watch_does_not_open_ineligible_readme(tmp_path, monkeypatch, reason, count):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    path = root / "README.md"
+    for i in range(count):
+        (root / f"photo-{i}.jpg").write_bytes(f"photo {i}".encode())
+    if reason == "symlink":
+        target = tmp_path / "forbidden.txt"
+        target.write_text("Never read these words for the folder gist.")
+        path.symlink_to(target)
+    else:
+        path.write_text("Never read these words for the folder gist.")
+        if reason == "dataless":
+            monkeypatch.setattr(fs_guards, "is_dataless", lambda p: Path(p) == path)
+        else:
+            fs_guards.ExtractionQuarantine(config.state_dir).quarantine_file(path)
+    _forbid_file_open(monkeypatch, path)
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    assert [p for p in embedder.image_prompts if p] == (
+        [["vault <|image|> <|image|> <|image|> <|image|>"]] if count == 4 else []
+    )
+
+
+def test_watch_image_caption_edit_replaces_only_composite(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    image = root / "photo.jpg"
+    image.write_bytes(b"image bytes")
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)  # An already indexed image gains a caption on a later slice.
+    digest = hashlib.sha256(b"image bytes").hexdigest()
+    legacy = hashlib.sha256(f"v2|image|{config.model_id}|d{config.dim}|{digest}|".encode()).hexdigest()[:32]
+    with StoreV2(config.db_path) as store:
+        (pure,) = store.get_neighbor_chunks(image, 0)
+        assert (pure.chunk_index, pure.centering_bucket, pure.chunk_key) == (0, "image", legacy)
+
+    sidecar = root / "photo.txt"
+    caption = "A  creekside\n view with quiet water."
+    sidecar.write_text(caption)
+    _run(config, embedder)
+    expected = media_v2.build_caption_composite(" ".join(caption.split()), image).prompt_text
+    assert embedder.image_prompts == [None, [expected]]
+    assert embedder.image_calls == [[image], [(image,)]]
+    with StoreV2(config.db_path) as store:
+        current, composite = store.get_neighbor_chunks(image, 0)
+        assert current == pure
+        assert (composite.chunk_index, composite.centering_bucket) == (1, "composite_vision")
+        assert store.get_neighbor_chunks(sidecar, 0)[0].centering_bucket == "text"
+
+    sidecar.write_text("A snowy path with freshly fallen snow.")
+    _run(config, embedder)
+    assert embedder.image_prompts[-1] == ["A snowy path with freshly fallen snow. <|image|>"]
+    assert len(embedder.image_calls) == 3
+    with StoreV2(config.db_path) as store:
+        current, edited = store.get_neighbor_chunks(image, 0)
+        assert current == pure and edited.chunk_key != composite.chunk_key
+        assert not store.has_vector(composite.chunk_key) and not store.search_fts("creekside")
+
+    sidecar.unlink()
+    _run(config, embedder)
+    assert len(embedder.image_calls) == 3
+    with StoreV2(config.db_path) as store:
+        assert store.get_neighbor_chunks(image, 0) == [pure]
+        assert not store.has_vector(edited.chunk_key)
+
+
+@pytest.mark.parametrize("sidecar_name", ["photo.caption", "photo.jpg.description"])
+def test_watch_image_caption_names_precedence_and_length(tmp_path, sidecar_name):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    (root / "photo.jpg").write_bytes(b"photo")
+    caption = ("Many  words\tfor \nthis image. " * 100).strip()
+    (root / sidecar_name).write_text(caption)
+    if sidecar_name == "photo.caption":
+        (root / "photo.txt").write_text("A lower priority stem caption.")
+        (root / "photo.jpg.caption").write_text("A lower priority full filename caption.")
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    assert embedder.image_prompts == [None, [" ".join(caption.split())[:1000].strip() + " <|image|>"]]
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(root / sidecar_name).kind == "doc"
+
+
+@pytest.mark.parametrize("reason", ["dataless", "symlink", "quarantined", "oversized", "no_words"])
+def test_watch_image_ignores_unusable_caption(tmp_path, monkeypatch, reason):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    image = root / "photo.jpg"
+    image.write_bytes(b"photo")
+    path = root / "photo.caption"
+    if reason == "symlink":
+        target = tmp_path / "forbidden.txt"
+        target.write_text("Forbidden content must not be loaded.")
+        path.symlink_to(target)
+    elif reason == "dataless":
+        path.touch()
+        monkeypatch.setattr(fs_guards, "is_dataless", lambda p: Path(p) == path)
+    elif reason == "quarantined":
+        path.touch()
+        fs_guards.ExtractionQuarantine(config.state_dir).quarantine_file(path)
+    elif reason == "oversized":
+        path.write_text("This is primary document content. " * 500 + " Oversizedtail")
+    else:
+        path.write_text("1234 $$$%")
+    if reason == "oversized":
+        def no_summary(*args, **kwargs):
+            pytest.fail("opened an oversized caption for a composite")
+        monkeypatch.setattr(watch_v2, "_read_summary", no_summary)
+    elif reason != "no_words":
+        _forbid_file_open(monkeypatch, path)
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    assert embedder.image_prompts == [None]
+    with StoreV2(config.db_path) as store:
+        assert [c.centering_bucket for c in store.get_neighbor_chunks(image, 0)] == ["image"]
+        if reason == "oversized":
+            assert store.search_fts("oversizedtail")  # No cap on ordinary text indexing.
+
+
+def test_watch_rejects_quarantined_caption_alias(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    (root / "photo.jpg").write_bytes(b"photo")
+    sidecar = root / "photo.TXT"
+    sidecar.write_text("Quarantined caption must not enter the image prompt.")
+    fs_guards.ExtractionQuarantine(config.state_dir).quarantine_file(sidecar)
+    embedder = _FakePhaseEmbedder()
+    _run(config, embedder)
+    assert embedder.image_prompts == [None]
+
+
+def test_watch_image_caption_resumes_after_pure_image(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path, max_minutes=0.05, first_share_chunks=2)
+    root = config.roots[0].resolve()
+    image = root / "photo.jpg"
+    image.write_bytes(b"photo")
+    (root / "photo.txt").write_text("The caption describes the main visual.")
+    clock = _WatchClock()
+    embedder = _FakePhaseEmbedder()
+    embed_images = embedder.embed_images
+
+    def interrupt(images, **kwargs):
+        if kwargs.get("texts") is None:
+            clock.now += 4
+        return embed_images(images, **kwargs)
+
+    monkeypatch.setattr(embedder, "embed_images", interrupt)
+    assert _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict).timed_out_slice
+    assert embedder.image_prompts == [None]
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(image).info["watch_cursor"] == {"vision": 1}
+        (pure,) = store.get_neighbor_chunks(image, 0)
+
+    _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict)
+    assert embedder.image_prompts == [None, ["The caption describes the main visual. <|image|>"]]
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(image).info["watch_cursor"] == {"vision": -1}
+        current, composite = store.get_neighbor_chunks(image, 0)
+        assert current == pure and composite.chunk_index == 1
 
 
 def test_watch_waits_for_quiet_cpu_before_opening_index(tmp_path):
@@ -1349,3 +1741,207 @@ def test_watch_reuses_active_phase_across_consecutive_same_phase_batches(tmp_pat
     assert stats.phase_order == ["text"]
     assert [phase for phase, _, _ in stats.mlx_caps_applied] == ["text"]
     assert embedder.unload_count == 1
+
+
+def test_embedding_engine_caches_fast_tokenizer_and_processor_across_internal_reloads(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import mlx.core as mx
+    from mlx_vlm import embedding_loader, utils as mlx_utils
+    from egemma2 import engine as engine_mod
+
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    tok_calls = 0
+    proc_calls = 0
+    fake_tok = SimpleNamespace(name="tok")
+
+    class _FakeProc:
+        def __init__(self, tok):
+            self.tokenizer = tok
+
+    def fake_load_tok(path):
+        nonlocal tok_calls
+        tok_calls += 1
+        return fake_tok
+
+    def fake_load_proc(path, tok):
+        nonlocal proc_calls
+        proc_calls += 1
+        return _FakeProc(tok)
+
+    monkeypatch.setattr(engine_mod, "resolve_local_model_path", lambda _id: snap)
+    monkeypatch.setattr(engine_mod, "_patch_embedding_gemma2_processor", lambda: None)
+    monkeypatch.setattr(engine_mod, "_load_fast_tokenizer", fake_load_tok)
+    monkeypatch.setattr(engine_mod, "_load_fast_processor", fake_load_proc)
+    monkeypatch.setattr(mlx_utils, "load_config", lambda _p: {"vision_config": {}, "audio_config": {}})
+    monkeypatch.setattr(
+        embedding_loader,
+        "load_embedding_model",
+        lambda _p, config=None, lazy=False: SimpleNamespace(),
+    )
+    monkeypatch.setattr(engine_mod.EmbeddingEngine, "_install_audio_probe_tap", lambda self, m: None)
+    monkeypatch.setattr(engine_mod.EmbeddingEngine, "_install_text_probe_tap", lambda self, m: None)
+    monkeypatch.setattr(mx, "clear_cache", lambda: None)
+
+    eng = engine_mod.EmbeddingEngine(mode=None, auto_upgrade=False)
+    eng.load("text")
+    eng.load("vision", force_reload=True)
+    eng.load("text", force_reload=True)
+    eng.load("audio", force_reload=True)
+    assert tok_calls == 1
+    assert proc_calls == 1
+    assert eng._tokenizer is fake_tok
+    assert eng._processor is not None
+
+    eng.unload()
+    assert eng._tokenizer is None
+    assert eng._processor is None
+    assert eng._model_path is None
+
+
+def test_watch_unloads_active_tower_on_phase_switch_and_before_review(tmp_path, monkeypatch):
+    from egemma2 import _watch_reconcile
+
+    cfg = _watch_config(tmp_path, max_minutes=0)
+    root = cfg.roots[0]
+    (root / "note.md").write_text("Observation log records field notes across multiple stations.")
+    (root / "pic.png").write_bytes(b"png fixture")
+
+    events: list[tuple[str, str]] = []
+
+    class _TrackingEmbedder(_FakePhaseEmbedder):
+        def embed_texts(self, texts, *, dim: int, task: str = "Document"):
+            events.append(("text", str(len(texts))))
+            return super().embed_texts(texts, dim=dim, task=task)
+
+        def embed_images(self, images, *, texts=None, dim: int = 256, max_soft_tokens=None):
+            events.append(("vision", str(len(images))))
+            return super().embed_images(images, texts=texts, dim=dim, max_soft_tokens=max_soft_tokens)
+
+        def unload(self) -> None:
+            events.append(("unload", "phase"))
+            super().unload()
+
+    real_review = _watch_reconcile.review_files
+
+    def spy_review(*args, **kwargs):
+        events.append(("review", "root"))
+        return real_review(*args, **kwargs)
+
+    monkeypatch.setattr(_watch_reconcile, "review_files", spy_review)
+    embedder = _TrackingEmbedder(dim=32)
+    stats = _run(cfg, embedder=embedder, telemetry_fn=dict)
+    assert stats.roots_complete == 1
+    assert ("unload", "phase") in events
+    first_vision = events.index(("vision", "1"))
+    review_idx = events.index(("review", "root"))
+    assert ("unload", "phase") in events[:first_vision]
+    assert ("unload", "phase") in events[first_vision:review_idx]
+
+
+def test_watch_phase_order_records_text_after_pass2_vision(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    cfg = _watch_config(tmp_path, max_minutes=0.05, first_share_chunks=1)
+    root = cfg.roots[0]
+    root3 = tmp_path / "root3"
+    extra = tmp_path / "extra"
+    root3.mkdir()
+    extra.mkdir()
+    (extra / "fresh.md").write_text("Fresh pass-one opening note in third root.")
+    (root / "a.png").write_bytes(b"img-a")
+    (root / "b.png").write_bytes(b"img-b")
+    (root3 / "c.png").write_bytes(b"img-c")
+    (root3 / "d.png").write_bytes(b"img-d")
+    doc_a = root / "a.md"
+    doc_a.write_text("# S1\n" + ("alpha " * 30) + "\n\n![a](a.png)\n\n![b](b.png)")
+    doc_b = root3 / "b.md"
+    doc_b.write_text("# S2\n" + ("beta " * 30) + "\n\n![c](c.png)\n\n![d](d.png)")
+    cfg = WatchConfig(
+        roots=(root, root3, extra), db_path=cfg.db_path, state_dir=cfg.state_dir,
+        max_minutes=0.05, first_share_chunks=1, dim=32,
+    )
+
+    clock = _WatchClock()
+    embedder = _FakePhaseEmbedder(dim=32)
+    orig_embed_images = embedder.embed_images
+    vision_calls = 0
+
+    def timeout_before_third_root(images, **kwargs):
+        nonlocal vision_calls
+        vision_calls += 1
+        # root has 3 vision opening items (a.png, b.png, doc_a[0]); root3 has 3 (c.png, d.png, doc_b[0]).
+        if vision_calls == 6:
+            clock.now += 4.0
+        return orig_embed_images(images, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(embedder, "embed_images", timeout_before_third_root)
+        first = _run(cfg, embedder=embedder, clock_fn=clock.monotonic, telemetry_fn=dict)
+    assert first.timed_out_slice and first.phase_order == ["text", "vision", "text", "vision"]
+
+    # Slice 2 starts rotated to root3 or extra, finishes extra (pass-1 text), then runs
+    # pass-2 vision tail on one root while editing the other root's doc_b in-place so doc_b
+    # promotes back to opening for pass-1 text.
+    bumped = False
+
+    def bump_other_doc(images, **kwargs):
+        nonlocal bumped
+        if not bumped:
+            bumped = True
+            doc_b.write_text("Updated plain text enters pass-one text after pass-two vision.")
+            doc_a.write_text("Updated plain text enters pass-one text after pass-two vision.")
+        return orig_embed_images(images, **kwargs)
+
+    monkeypatch.setattr(embedder, "embed_images", bump_other_doc)
+    second = _run(replace(cfg, max_minutes=0), embedder=embedder, telemetry_fn=dict)
+    assert bumped and second.roots_complete == 3
+    assert second.phase_order == ["text", "text"]
+
+
+def test_text_probe_tap_evaluates_long_sequences_early_when_checkpointing(monkeypatch):
+    import mlx.core as mx
+    from egemma2 import engine as engine_mod
+    from egemma2.text_probe import TEXT_TAP_LAYER
+
+    class _DummyLayer:
+        def __call__(self, x, mask, position_ids, per_layer_input=None):
+            return x
+
+    hidden = mx.ones((1, 520, 512), dtype=mx.float32) * 0.05
+    body_mask = np.zeros((1, 520), dtype=bool)
+    body_mask[0, 10:110] = True
+
+    eval_calls: list[int] = []
+    real_eval = mx.eval
+
+    def spy_eval(*args):
+        eval_calls.append(len(args))
+        return real_eval(*args)
+
+    results = {}
+    for checkpoint in (False, True):
+        layers = [_DummyLayer() for _ in range(TEXT_TAP_LAYER + 1)]
+        model = SimpleNamespace(language_model=SimpleNamespace(layers=layers))
+        eng = engine_mod.EmbeddingEngine(mode=None, auto_upgrade=False, checkpoint_text_layers=checkpoint)
+        eng._text_probe_capture_buffer = []
+        eng._pending_text_body_masks = [body_mask[0]]
+        eng._pending_text_empty_flags = [False]
+        eng._install_text_probe_tap(model)
+        eval_calls.clear()
+        with monkeypatch.context() as mp:
+            mp.setattr(mx, "eval", spy_eval)
+            model.language_model.layers[TEXT_TAP_LAYER](hidden, None, None)
+        assert len(eng._text_probe_capture_buffer) == 1
+        _lid, _role, lp, rp, tok_cnt = eng._text_probe_capture_buffer[0]
+        assert tok_cnt == 100 and lp is not None
+        expected_evals = int(lp is not None) + int(rp is not None)
+        if checkpoint:
+            assert eval_calls == [expected_evals]
+        else:
+            assert eval_calls == []
+        results[checkpoint] = (np.asarray(lp), np.asarray(rp) if rp is not None else None)
+
+    assert np.array_equal(results[True][0], results[False][0])
+    if results[True][1] is not None:
+        assert np.array_equal(results[True][1], results[False][1])

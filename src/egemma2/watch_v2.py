@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import math
@@ -17,8 +18,9 @@ from functools import partial
 from importlib.metadata import version
 from itertools import islice, product
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from typing import Any, Callable, Iterator, Optional, Protocol, Sequence
+from weakref import finalize
 
 import numpy as np
 
@@ -41,6 +43,9 @@ _HTML_EXTENSIONS: frozenset[str] = frozenset({".html", ".htm", ".xhtml"})
 _JSON_EXTENSIONS: frozenset[str] = frozenset({".json", ".jsonl", ".ndjson"})
 _SUBTITLE_EXTENSIONS = frozenset({".srt", ".vtt"})
 _MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown", ".mdx"})
+_README_NAMES = ("readme", "readme.md", "readme.markdown", "readme.txt", "readme.rst")
+_CAPTION_EXTENSIONS = (".caption", ".txt", ".description")
+_MAX_CAPTION_BYTES = 16 * 1024
 _PHASES = ("text", "vision", "audio")
 _GOLDEN_TEXT = "EmbeddingGemma golden reference: A quiet river flows beneath the old stone bridge."
 _GIST_DEV = -1  # Negative inodes reserve a separate namespace from OS stat tuples.
@@ -48,6 +53,7 @@ _CPU_RECHECK_SECONDS = 3.0
 _FILES_PER_ROOT = 8
 _LABELS_PER_SLICE = 4
 _GISTS_PER_SLICE = 2
+_GIST_REVIEW_ENTRIES = 256  # Don't turn a reconciliation page into a wide directory crawl.
 # Each root gets its own phase batch so a text-heavy peer cannot claim
 # the second root's turn for vision/audio work.
 _ROOTS_PER_ROUND = 1
@@ -58,12 +64,59 @@ _PHASE_RESIDENT_BYTES: dict[str, int] = {
 }
 
 
-class InteractiveGPUGate:
-    """Bounded condition gate so background watch micro-batches yield to live HTTP queries."""
+def default_interactive_lock_path() -> Path:
+    override = (os.environ.get("EGEMMA2_INTERACTIVE_LOCK") or "").strip()
+    return Path(override).expanduser() if override else Path(gettempdir()) / f"egemma2-interactive-{os.getuid()}.lock"
 
-    def __init__(self) -> None:
+
+class InteractiveGPUGate:
+    """Bounded interactive priority within a process and across an optional lock file."""
+
+    def __init__(self, lock_path: Path | None = None) -> None:
         self._cond = threading.Condition()
         self._in_flight_interactive = 0
+        self._lock_path = lock_path
+        self._fd: int | None = None
+        self._close_fd: finalize | None = None
+
+    def _open_lock(self, *, create: bool) -> int | None:
+        # Called with the condition held. Never unlink the rendezvous inode.
+        if self._fd is None and self._lock_path is not None:
+            flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
+            try:
+                fd = os.open(self._lock_path, flags, 0o600)
+            except (OSError, ValueError):
+                return None
+            usable = False
+            try:
+                st = os.fstat(fd)
+                usable = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+            except OSError:
+                pass
+            finally:
+                if not usable:
+                    os.close(fd)
+            if not usable:
+                return None
+            self._fd = fd
+            self._close_fd = finalize(self, os.close, fd)
+        return self._fd
+
+    def _close_lock(self) -> None:
+        if self._close_fd is not None:
+            try:
+                self._close_fd()
+            except OSError:
+                pass
+        self._fd = self._close_fd = None
+
+    def _unlock(self) -> None:
+        if self._fd is not None:
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            self._close_lock()
 
     @property
     def in_flight(self) -> int:
@@ -78,27 +131,53 @@ class InteractiveGPUGate:
     def interactive(self) -> Iterator[None]:
         """Mark an interactive GPU request as active, waking background waiters on exit."""
         with self._cond:
+            if self._in_flight_interactive == 0 and (fd := self._open_lock(create=True)) is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except OSError:
+                    pass  # Interactive work must not wait or fail at the priority gate.
             self._in_flight_interactive += 1
         try:
             yield
         finally:
             with self._cond:
-                self._in_flight_interactive = max(0, self._in_flight_interactive - 1)
-                self._cond.notify_all()
+                self._in_flight_interactive -= 1
+                if self._in_flight_interactive == 0:
+                    self._unlock()
+                    self._cond.notify_all()
 
     def yield_if_busy(self, timeout: float = 0.25) -> bool:
         """Wait up to `timeout` seconds while interactive work is active; return True if yielded."""
-        wait_cap = max(0.0, float(timeout))
-        with self._cond:
-            if self._in_flight_interactive <= 0:
-                return False
-            deadline = time.monotonic() + wait_cap
-            while self._in_flight_interactive > 0:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        yielded = False
+        try:
+            while True:
+                with self._cond:
+                    while self._in_flight_interactive:
+                        yielded = True
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0.0:
+                            return yielded
+                        self._cond.wait(timeout=remaining)
+                    if (fd := self._open_lock(create=False)) is None:
+                        return yielded
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        yielded = True
+                    except OSError:
+                        return yielded
+                    else:
+                        self._unlock()
+                        return yielded
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
-                    break
-                self._cond.wait(timeout=remaining)
-            return True
+                    return yielded
+                time.sleep(min(0.025, remaining))
+        finally:
+            with self._cond:
+                if self._in_flight_interactive == 0:
+                    self._close_lock()
 
 
 class PhaseEmbedder(Protocol):
@@ -324,7 +403,8 @@ def _classify_watch_kind(path: Path) -> Optional[str]:
         return "pdf"
     if ext in _HTML_EXTENSIONS:
         return "html"
-    if ext in TEXT_EXTENSIONS or ext in _OFFICE_EPUB_EXTENSIONS:
+    if (ext in TEXT_EXTENSIONS or ext in _OFFICE_EPUB_EXTENSIONS
+            or ext in _CAPTION_EXTENSIONS or path.name.casefold() == "readme"):
         return "doc"
     if ext in CODE_EXTENSIONS or ext in _JSON_EXTENSIONS:
         return "code"
@@ -438,11 +518,12 @@ def _discovered_file(
 
 def _review_root(
     store: StoreV2, state: WatchState, scan: RootScan,
+    *, stale_gist: Callable[[int, Path, int], bool] | None = None,
 ) -> tuple[int, int]:
     with state.review_transaction(scan):
         cursor, deleted, pruned, done = _watch_reconcile.review_files(
             store, Path(scan.root), scan.scope, state.review_after(scan) or "",
-            lambda p: state.coverage(scan, str(p)),
+            lambda p: state.coverage(scan, str(p)), stale_gist=stale_gist,
         )
         state.set_review_after(scan, cursor)
         if done:
@@ -586,6 +667,44 @@ def _extract_file_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+_FileStamp = tuple[str, int, int, int, int]
+
+
+def _file_stamp(path: Path, st: os.stat_result) -> _FileStamp:
+    return str(path), st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino
+
+
+@contextmanager
+def _summary_directory(path: Path, stamp: list[int]) -> Iterator[int]:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(fd)
+        if (_watch_reconcile.directory_stamp(opened) != stamp
+                or getattr(opened, "st_flags", 0) & fs_guards.SF_DATALESS):
+            raise OSError(f"Not the approved local directory: {path}")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _read_summary(
+    path: Path, stamp: _FileStamp, directory_stamp: list[int], limit: int,
+) -> str | None:
+    """Read a bounded UTF-8 summary from a previously approved local file."""
+    try:
+        with _summary_directory(path.parent, directory_stamp) as parent, open(
+            path, "rb", buffering=0,
+            opener=lambda _, flags: os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent),
+        ) as file:
+            opened = os.fstat(file.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or _file_stamp(path, opened) != stamp
+                    or getattr(opened, "st_flags", 0) & fs_guards.SF_DATALESS):
+                return None
+            return " ".join(file.read(limit).decode("utf-8", errors="replace").split())
+    except OSError:
+        return None  # A disappearing/unreadable optional source does not block the primary.
+
+
 def _file_sha256_local(path: Path) -> str:
     if fs_guards.is_dataless(path):
         raise OSError(f"Refusing to hash dataless file: {path}")
@@ -651,6 +770,8 @@ class _FileProgress:
     # windows here for first-share scheduling and checkpoints its timeline in audio_sample.
     cursor: dict[str, int]
     reset: bool
+    caption_stamp: _FileStamp | None = None
+    replace_caption: bool = False
 
 
 class _ExtractionFailed(Exception):
@@ -684,7 +805,7 @@ def run_watch_slice(
     sleeper = sleep_fn or time.sleep
     caps_applier = apply_mlx_caps_fn or _default_apply_mlx_caps
     extract_text = text_extractor or _extract_file_text
-    gate = gpu_gate or InteractiveGPUGate()
+    gate = gpu_gate if gpu_gate is not None else InteractiveGPUGate(default_interactive_lock_path())
     active_embedder = embedder or _MLXPhaseEmbedder(config.model_id)
 
     budget_sec = _slice_budget(config)
@@ -809,20 +930,48 @@ def run_watch_slice(
             if started:
                 quarantine.mark_finished(path)
 
-    def _eligible_now(item: DiscoveredFile, path: Path) -> bool:
+    def _eligible_stat(
+        item: DiscoveredFile, path: Path, *, synthesized_name: bool = False,
+    ) -> os.stat_result | None:
         if item.policy is None or path.parent != item.dir_path:
-            return False
+            return None
         reason, st = item.policy.check(path)
         if reason or st is None or not stat.S_ISREG(st.st_mode):
-            return False
+            return None
+        if quarantine.is_quarantined(path, case_alias=st if synthesized_name else None):
+            return None
         try:
             if _watch_reconcile.directory_stamp(item.dir_path.lstat()) != item.directory_stamp:
-                return False
+                return None
         except OSError:
-            return False
-        if path == item.path:
-            return (st.st_dev, st.st_ino, st.st_mtime, st.st_size) == (item.dev, item.ino, item.mtime, item.size)
-        return not quarantine.is_quarantined(path)
+            return None
+        if path == item.path and (st.st_dev, st.st_ino, st.st_mtime, st.st_size) != (
+            item.dev, item.ino, item.mtime, item.size,
+        ):
+            return None
+        return st
+
+    def _eligible_now(item: DiscoveredFile, path: Path) -> bool:
+        return _eligible_stat(item, path) is not None
+
+    def _caption_source(item: DiscoveredFile) -> _FileStamp | None:
+        try:
+            with _summary_directory(item.dir_path, item.directory_stamp) as fd:
+                for base in (item.path.stem, item.path.name):
+                    for ext in _CAPTION_EXTENSIONS:
+                        name = base + ext
+                        # Cheap metadata-only lookup for the common case (no sidecar).
+                        try:
+                            os.stat(name, dir_fd=fd, follow_symlinks=False)
+                        except OSError:
+                            continue
+                        path = item.dir_path / name
+                        st = _eligible_stat(item, path, synthesized_name=True)
+                        if st is not None and st.st_size <= _MAX_CAPTION_BYTES:
+                            return _file_stamp(path, st)
+        except OSError:
+            pass
+        return None
 
     def _markdown_units(item: DiscoveredFile, text: str) -> list[media_v2.CompositeUnit]:
         return media_v2.extract_markdown_composites(
@@ -923,6 +1072,20 @@ def run_watch_slice(
         ocr = _extract(item.path, helper.ocr_image) if helper is not None and item.kind == "screenshot" else ""
         return _vision_input(item, "image", (item.path,), _sha(item.path), sets_scale, ocr=ocr)
 
+    def _caption_image(item: DiscoveredFile, stamp: _FileStamp, sets_scale: int) -> ChunkInput | None:
+        path = Path(stamp[0])
+        st = _eligible_stat(item, path, synthesized_name=True)
+        if st is None or _file_stamp(path, st) != stamp or not _eligible_now(item, item.path):
+            return None
+        caption = _read_summary(path, stamp, item.directory_stamp, _MAX_CAPTION_BYTES)
+        if caption is None or not ranking_v2.has_words(caption := caption[:1000]):
+            return None
+        unit = media_v2.build_caption_composite(caption, item.path)
+        return _vision_input(
+            item, unit.centering_bucket, unit.image_paths, json.dumps([_sha(item.path), stamp]), sets_scale,
+            prompt=unit.prompt_text, body=unit.prompt_text.removesuffix(" <|image|>"),
+        )
+
     def _pdf_vision(item: DiscoveredFile, page: media_v2.PdfPageRoute, sets_scale: int) -> ChunkInput:
         assert helper is not None
         with TemporaryDirectory(prefix="egemma2-pdf-") as scratch:
@@ -961,7 +1124,7 @@ def run_watch_slice(
 
     def _work(
         work: _FileProgress, phase: str, cursor: int,
-    ) -> Iterator[tuple[int, Optional[Callable[[int], ChunkInput]]]]:
+    ) -> Iterator[tuple[int, Callable[[int], ChunkInput | None] | None]]:
         """Yield ordered work; defer page rendering and embeddings until selected for this pass."""
         item = work.item
         if item.kind == "pdf":
@@ -1018,6 +1181,8 @@ def run_watch_slice(
         elif phase == "vision" and item.kind in {"image", "screenshot"}:
             if cursor == 0:
                 yield 0, partial(_standalone_image, item)
+            if cursor <= 1 and work.caption_stamp is not None:
+                yield 1, partial(_caption_image, item, work.caption_stamp)
         elif phase == "vision" and item.kind == "video":
             shots = _extract(item.path, media_v2.sample_video_frames)
             del shots[:cursor]
@@ -1127,21 +1292,32 @@ def run_watch_slice(
                 )
             }
         complete = all(work.cursor.get(p) == -1 for p in work.phases)
+        info: dict[str, Any] = {
+            "watch_cursor": work.cursor, "watch_subtitles": item.subtitle_stamp,
+            "watch_helper": helper is not None,
+        }
+        # Persist the dependency only after its slot was consumed. Cursor 1 means
+        # the pure image is already saved, but the caption has not been processed.
+        caption_done = work.cursor.get("vision") in {-1, 2}
+        if work.caption_stamp is not None and caption_done:
+            info["watch_caption"] = work.caption_stamp
         with store._conn:
-            if existing and work.reset:
+            if existing and (work.reset or (work.replace_caption and caption_done)):
                 _watch_reconcile.remember_file_vectors(store, existing.id)
             fid = store.upsert_file(
                 dir_id=item.dir_id, path=item.path, dev=item.dev, ino=item.ino, mtime=item.mtime,
                 size=item.size, kind=item.kind, scope=config.scope, sha256=hashes.get(item.path),
                 backfill_complete=int(complete),
-                info={
-                    "watch_cursor": work.cursor, "watch_subtitles": item.subtitle_stamp,
-                    "watch_helper": helper is not None,
-                },
-                _commit=False,
+                info=info, _commit=False,
             )
             if work.reset:
                 store._clear_file_chunks(fid)
+            elif work.replace_caption and caption_done:
+                store._conn.execute(
+                    "DELETE FROM fts WHERE rowid IN (SELECT id FROM chunks WHERE file_id=? AND chunk_index=1)", (fid,),
+                )
+                store._conn.execute("DELETE FROM chunks WHERE file_id=? AND chunk_index=1", (fid,))
+                work.replace_caption = False
             if chunks:
                 row = store._conn.execute(
                     "SELECT chunk_index FROM chunks WHERE file_id=? ORDER BY chunk_index DESC LIMIT 1", (fid,),
@@ -1174,7 +1350,8 @@ def run_watch_slice(
                     if not _ready(wait_for_cpu=False):
                         raise _SlicePaused
                     if make_chunk is not None:
-                        chunks.append(make_chunk(sets_scale))
+                        if (chunk := make_chunk(sets_scale)) is not None:
+                            chunks.append(chunk)
                         make_chunk = None
                     cursor = idx + 1
         except _SlicePaused:
@@ -1206,40 +1383,87 @@ def run_watch_slice(
             return ("text", "vision")
         return ("text",)
 
-    def _gist_jobs(items: Sequence[DiscoveredFile]) -> Iterator[tuple[DiscoveredFile, media_v2.CompositeUnit, str]]:
-        visuals: dict[int, list[DiscoveredFile]] = defaultdict(list)
+    # Reuse name lookups across small crawl batches in the same directory, but
+    # restat the selected README before every read (edits needn't change the directory).
+    readme_names: dict[int, tuple[list[int], Path | None]] = {}
+
+    def _readme_source(item: DiscoveredFile) -> _FileStamp | None:
+        cached = readme_names.get(item.dir_id)
+        if cached is not None and cached[0] == item.directory_stamp:
+            path = cached[1]
+            if path is None:
+                return None
+            if (st := _eligible_stat(item, path)) is not None:
+                return _file_stamp(path, st)
+        best: tuple[int, str] | None = None
+        stamp = None
+        with _summary_directory(item.dir_path, item.directory_stamp) as fd, os.scandir(fd) as entries:
+            for entry in entries:
+                if _deadline_reached():
+                    return None
+                name = entry.name.casefold()
+                if name not in _README_NAMES:
+                    continue
+                order = (_README_NAMES.index(name), entry.name)
+                if best is not None and order >= best:
+                    continue
+                path = item.dir_path / entry.name
+                if (st := _eligible_stat(item, path)) is not None:
+                    best, stamp = order, _file_stamp(path, st)
+        if len(readme_names) >= _FILES_PER_ROOT:
+            readme_names.pop(next(iter(readme_names)))
+        readme_names[item.dir_id] = item.directory_stamp, Path(stamp[0]) if stamp is not None else None
+        return stamp
+
+    def _gist_jobs(
+        items: Sequence[DiscoveredFile],
+    ) -> Iterator[tuple[DiscoveredFile, media_v2.CompositeUnit, str, _FileStamp | None]]:
+        folders: dict[int, list[DiscoveredFile]] = defaultdict(list)
         for item in items:
-            if item.kind in {"image", "screenshot"}:
-                visuals[item.dir_id].append(item)
-        for dir_id, files in visuals.items():
+            if item.kind in {"image", "screenshot"} or item.path.name.casefold() in _README_NAMES:
+                folders[item.dir_id].append(item)
+        for dir_id, files in folders.items():
             directory = store.get_directory(dir_id)
             if directory is None:
                 continue
             item = files[0]
             # A folder's eligible images may arrive across multiple crawl batches.
-            sources = {f.path for f in files}
+            sources = {f.path for f in files if f.kind in {"image", "screenshot"}}
             sources.update(Path(row[0]) for row in store._conn.execute(
                 "SELECT path FROM files WHERE dir_id=? AND scope=? AND kind IN ('image','screenshot') "
                 "ORDER BY path LIMIT 12", (dir_id, config.scope),
             ))
-            stamps = {}
-            for path in sorted(sources):
-                if _eligible_now(item, path):
-                    try:
-                        st = path.lstat()
-                    except OSError:
-                        continue
-                    stamps[path] = [str(path), st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino]
-            gist = media_v2.build_folder_gist(stamps, folder_context=directory.rel_label)
-            if gist is None:
-                continue
-            seed = json.dumps([gist.prompt_text, gist.max_soft_tokens, [stamps[p] for p in gist.image_paths]])
-            key = _hash_key("v2|gist", config.model_id, config.dim, seed)
+            stamps = {
+                path: _file_stamp(path, st) for path in sorted(sources)
+                if (st := _eligible_stat(item, path)) is not None
+            }
             existing = store.get_file(item.dir_path / ".folder_gist")
+            readme = None
+            head = None
+            if stamps:
+                try:
+                    readme = _readme_source(item)
+                except OSError:
+                    continue  # Incomplete lookup is not evidence that a README went away.
+                if _deadline_reached():
+                    return
+                if readme is not None:
+                    head = _read_summary(Path(readme[0]), readme, item.directory_stamp, 4096)
+                    if head is None or not ranking_v2.has_words(head := head[:600]) or "\x00" in head:
+                        readme, head = None, None
+            gist = media_v2.build_folder_gist(stamps, folder_context=directory.rel_label, readme_head=head or "")
+            if gist is None:
+                continue  # A partial discovery batch cannot prove that a gist has expired.
+            seed: list[Any] = [gist.prompt_text, gist.max_soft_tokens, [stamps[p] for p in gist.image_paths]]
+            if readme is not None:
+                seed.append(readme)  # Keep the legacy seed byte-for-byte for visual-only gists.
+            key = _hash_key("v2|gist", config.model_id, config.dim, json.dumps(seed))
             if existing is None or existing.info.get("watch_gist_key") != key:
-                yield item, gist, key
+                yield item, gist, key, readme
 
-    def _index_gist(item: DiscoveredFile, gist: media_v2.CompositeUnit, key: str) -> None:
+    def _index_gist(
+        item: DiscoveredFile, gist: media_v2.CompositeUnit, key: str, readme: _FileStamp | None,
+    ) -> None:
         path = item.dir_path / ".folder_gist"
         chunk = _embed(
             ChunkInput(
@@ -1256,15 +1480,59 @@ def run_watch_slice(
             fid = store.upsert_file(
                 dir_id=item.dir_id, path=path, dev=_GIST_DEV, ino=-item.dir_id, mtime=0.0,
                 size=len(gist.image_paths), kind="folder", scope=config.scope,
-                info={"watch_gist_key": key, "watch_dev": item.dev}, _commit=False,
+                info={"watch_gist_key": key, "watch_dev": item.dev, "watch_gist_readme": readme}, _commit=False,
             )
             _watch_reconcile.remember_file_vectors(store, fid)
             store._clear_file_chunks(fid)
             store._insert_file_chunks(fid, [chunk])
         probe_cache.clear()
 
+    def _stale_gist(scan: RootScan, file_id: int, parent: Path, device: int) -> bool:
+        """Invalidate derived text/vectors only with authoritative directory coverage."""
+        covered = state.coverage(scan, str(parent))
+        if _deadline_reached() or covered is None or covered[0] != "complete":
+            return False
+        policy = policies[scan.root]
+        reason, st = policy.check(parent)
+        stamp = covered[1].get("stamp")
+        if reason or st is None or st.st_dev != device or _watch_reconcile.directory_stamp(st) != stamp:
+            return False
+        existing = store.get_file(file_id)
+        readme = existing.info.get("watch_gist_readme") if existing else None
+        try:
+            with _summary_directory(parent, stamp) as fd, os.scandir(fd) as entries:
+                if readme:
+                    path = Path(readme[0])
+                    if path.parent != parent:
+                        return False
+                    reason, source = policy.check(path, parent_stat=st)
+                    if reason == "unreadable":
+                        return False
+                    if (reason or source is None or list(_file_stamp(path, source)) != readme
+                            or quarantine.is_quarantined(path)):
+                        return _watch_reconcile.directory_stamp(parent.lstat()) == stamp
+
+                required = 1 if readme else 4
+                for index, entry in enumerate(entries):
+                    if index >= _GIST_REVIEW_ENTRIES or _deadline_reached():
+                        return False
+                    path = parent / entry.name
+                    if _classify_watch_kind(path) != "image":
+                        continue
+                    reason, visual = policy.check(path, parent_stat=st)
+                    if reason == "unreadable":
+                        return False
+                    if not reason and visual and stat.S_ISREG(visual.st_mode) and not quarantine.is_quarantined(path):
+                        required -= 1
+                        if required == 0:
+                            return False
+                return _watch_reconcile.directory_stamp(parent.lstat()) == stamp
+        except OSError:
+            return False
+
     parity_checked = False
     active_phase: Optional[str] = None
+    last_logged_phase: Optional[str] = None
     labels_left = _LABELS_PER_SLICE
     gists_left = _GISTS_PER_SLICE
 
@@ -1307,7 +1575,7 @@ def run_watch_slice(
         parity_checked = True
 
     def _run_batch(items: list[DiscoveredFile], pending: list[_FileProgress], sets_scale: int) -> None:
-        nonlocal labels_left, gists_left, phase_deadline
+        nonlocal labels_left, gists_left, phase_deadline, last_logged_phase
         dirs = {}
         if sets_scale:
             for item in items:
@@ -1336,8 +1604,9 @@ def run_watch_slice(
                 return
             _ensure_parity()
             _activate_phase(phase)
-            if sets_scale and (not stats.phase_order or stats.phase_order[-1] != phase):
+            if sets_scale and last_logged_phase != phase:
                 stats.phase_order.append(phase)
+            last_logged_phase = phase
             remaining_phases = sum(bool(file_work(p) or (p == "vision" and gists))
                                    for p in _PHASES[phase_idx + 1:])
             if deadline is not None and remaining_phases:
@@ -1372,14 +1641,19 @@ def run_watch_slice(
                         stats.dirs_embedded += 1
                     store.upsert_directory(directory.path, label, scope=directory.scope, chunk_key=key)
                     labels_left -= 1
-                for item, gist, key in gist_work:
+                for item, gist, key, readme in gist_work:
                     if _phase_expired():
                         break
                     if not _ready():
                         return
+                    if readme is not None:
+                        path = Path(readme[0])
+                        st = _eligible_stat(item, path) if path not in failed else None
+                        if st is None or _file_stamp(path, st) != readme:
+                            continue
                     if all(path not in failed and _eligible_now(item, path) for path in gist.image_paths):
                         _activate_phase(phase)
-                        _index_gist(item, gist, key)
+                        _index_gist(item, gist, key, readme)
                         gists_left -= 1
             finally:
                 phase_deadline = None
@@ -1413,12 +1687,19 @@ def run_watch_slice(
                 approved[item.path] = item
                 approved.update((path, item) for path in item.sidecars)
                 work = None
-                if (item.needs_embed or item.needs_backfill) and (phases := _phases_for(item)):
-                    existing = None if item.needs_embed else store.get_file(item.path)
+                image = item.kind in {"image", "screenshot"}
+                caption = _caption_source(item) if image else None
+                existing = store.get_file(item.path) if not item.needs_embed and (image or item.needs_backfill) else None
+                replace_caption = bool(existing and image and existing.info.get("watch_caption") != (
+                    list(caption) if caption is not None else None
+                ))
+                if (item.needs_embed or item.needs_backfill or replace_caption) and (phases := _phases_for(item)):
                     cursor = existing.info.get("watch_cursor", {}) if existing else {}
+                    if replace_caption and cursor.get("vision") != 0:
+                        cursor["vision"] = 1  # Do not reset or re-embed the existing pure image.
                     if existing and existing.sha256:
                         hashes[item.path] = existing.sha256
-                    work = _FileProgress(item, phases, cursor, reset=not cursor)
+                    work = _FileProgress(item, phases, cursor, not cursor, caption, replace_caption)
                     pending.append(work)
                 jobs.append((scan, job, work))
             if promoted:
@@ -1456,8 +1737,6 @@ def run_watch_slice(
             return stats
         # Serialize Watch writers by DB, including callers with different journal paths.
         # Do not unlink the lock file: another process may already have the inode open.
-        import fcntl
-
         db_path = config.db_path.expanduser().resolve()
         db_path.parent.mkdir(parents=True, exist_ok=True)
         lock = stack.enter_context(db_path.with_name(db_path.name + ".watch.lock").open("ab"))
@@ -1486,6 +1765,7 @@ def run_watch_slice(
         store.set_meta(order_key, str((offset + 1) % len(scans)))
         order = scans[offset:] + scans[:offset]
         skips: Counter[str] = Counter()
+        last_discovery_seconds = 0.0
         try:
             while _ready():
                 for start in range(0, len(order), _ROOTS_PER_ROUND):
@@ -1497,13 +1777,16 @@ def run_watch_slice(
                             continue
                         if not _ready():
                             return stats
+                        if last_discovery_seconds > 1.0:
+                            _unload_active()
                         began = clock()
                         batch = _watch_discovery.advance(
                             state, scan, policies[scan.root], _classify_watch_kind,
                             expired=_deadline_reached, quarantined=quarantine.is_quarantined,
                             uncapped=deadline is None,
                         )
-                        stats.discovery_seconds += clock() - began
+                        last_discovery_seconds = clock() - began
+                        stats.discovery_seconds += last_discovery_seconds
                         stats.files_scanned += batch.files
                         skips.update(batch.skips)
                     if not _ready():
@@ -1528,7 +1811,7 @@ def run_watch_slice(
                     if not state.is_reviewed(scan):
                         if not _ready():
                             return stats
-                        deleted, pruned = _review_root(store, state, scan)
+                        deleted, pruned = _review_root(store, state, scan, stale_gist=partial(_stale_gist, scan))
                         stats.files_deleted += deleted
                         stats.orphans_pruned += pruned
                 with store._conn:
