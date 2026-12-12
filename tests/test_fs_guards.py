@@ -253,7 +253,9 @@ def test_watch_eligibility_denies_home_and_system_views_without_io(tmp_path):
             assert guards.WatchEligibility(root, home=home).check(root) == (reason, None)
             # The system opt-in never lifts these views, homes, backups or container roots.
             assert guards.WatchEligibility(root, home=home, include_system=True).check(root) == (reason, None)
-        for root in (Path("/System/Library"), Path("/Library/Documentation"), Path("/usr/share/man"), Path("/etc")):
+        # macOS and POSIX system trees; on Windows these are folders on the current drive.
+        posix_system_trees = (Path("/System/Library"), Path("/Library/Documentation"), Path("/usr/share/man"), Path("/etc"))
+        for root in posix_system_trees if sys.platform != "win32" else ():
             assert guards.WatchEligibility(root, home=home).check(root) == ("system_tree", None)
         lstat.assert_not_called()
         open_file.assert_not_called()
