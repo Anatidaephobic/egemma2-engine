@@ -1,4 +1,4 @@
-"""Sample recent CPU occupancy (macOS mach ticks, Windows GetSystemTimes)."""
+"""Sample recent CPU occupancy (macOS mach ticks, Windows GetSystemTimes, Linux /proc/stat)."""
 
 from __future__ import annotations
 
@@ -78,9 +78,39 @@ def _read_windows_ticks() -> _Ticks | None:
     return windows_ticks_from_filetimes(value(idle), value(kernel), value(user))
 
 
+def linux_ticks_from_proc_stat(line: str) -> _Ticks | None:
+    """Map /proc/stat's aggregate ``cpu`` line (USER_HZ jiffies) onto mach's tick order.
+
+    Fields: user nice system idle iowait irq softirq steal [guest guest_nice].
+    Guest time is already counted in user and nice. iowait is idle time, and
+    stolen time is CPU another tenant used, so it counts as busy like irq.
+    """
+    fields = line.split()
+    if len(fields) < 5 or fields[0] != "cpu" or not all(f.isdigit() for f in fields[1:]):
+        return None
+    values = [int(f) for f in fields[1:]] + [0] * 8
+    user, nice, system, idle, iowait, irq, softirq, steal = values[:8]
+    return (
+        user & _COUNTER_MASK,
+        (system + irq + softirq + steal) & _COUNTER_MASK,
+        (idle + iowait) & _COUNTER_MASK,
+        nice & _COUNTER_MASK,
+    )
+
+
+def _read_linux_ticks() -> _Ticks | None:
+    try:
+        with open("/proc/stat", encoding="ascii") as stat_file:
+            return linux_ticks_from_proc_stat(stat_file.readline())
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def _read_host_ticks() -> _Ticks | None:
     if sys.platform == "win32":
         return _read_windows_ticks()
+    if sys.platform.startswith("linux"):
+        return _read_linux_ticks()
     api = _mach_cpu_api()
     if api is None:
         return None

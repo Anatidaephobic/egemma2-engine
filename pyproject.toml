@@ -23,9 +23,10 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.30.0",
     "pydantic>=2.0.0",
-    # Windows Watch: PDF rendering, power/idle telemetry.
-    "pypdfium2>=4.30; sys_platform == 'win32'",
-    "psutil>=5.9; sys_platform == 'win32'",
+    # Windows and Linux Watch: PDF text and rendering (macOS uses PDFKit in the Swift helper),
+    # and process memory for the PyTorch engine's reports.
+    "pypdfium2>=4.30; sys_platform == 'win32' or sys_platform == 'linux'",
+    "psutil>=5.9; sys_platform == 'win32' or sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +40,11 @@ windows-ocr = [
     "winrt-Windows.Storage.Streams>=3.0; sys_platform == 'win32'",
     "winrt-Windows.Foundation>=3.0; sys_platform == 'win32'",
     "rapidocr-onnxruntime>=1.3; sys_platform == 'win32'",
+]
+# OCR for screenshots and rendered PDFs on Linux. Without it, Watch uses the `tesseract`
+# command when your distribution's package is installed (apt install tesseract-ocr).
+linux-ocr = [
+    "rapidocr-onnxruntime>=1.3; sys_platform == 'linux'",
 ]
 
 [dependency-groups]
@@ -63,3 +69,6 @@ package = true
 [tool.pytest.ini_options]
 # archive/ holds frozen experiments; run them explicitly (see archive/trust_pilot/README.md)
 testpaths = ["tests"]
+markers = [
+    "weights: needs the real EmbeddingGemma 2 weights (and, for MLX, Apple Silicon); CI runs -m 'not weights'",
+]

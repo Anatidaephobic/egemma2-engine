@@ -165,6 +165,23 @@ _PRIVATE_SYSTEM_TREES = tuple(PurePosixPath(path) for path in (
 # Device and kernel trees: reads can block forever, and /.vol names every file
 # again by id. Part of the hard floor that nothing lifts.
 _DEVICE_TREES = tuple(PurePosixPath(path) for path in ("/dev", "/proc", "/sys", "/.vol"))
+# Linux additions to the POSIX rules. The OS: boot files, libraries and the Nix
+# store. Installed software: /opt and snaps. Root-only state, databases, caches,
+# logs and runtime sockets, plus root's home: only an --allow entry lifts these.
+# /run/media is where udisks mounts removable drives on many distributions, so a
+# Watch root may sit there although the rest of /run is private.
+_LINUX_SYSTEM_TREES = tuple(PurePosixPath(path) for path in (
+    "/boot", "/lib", "/lib32", "/lib64", "/libx32", "/nix", "/gnu",
+))
+_LINUX_APP_TREES = tuple(PurePosixPath(path) for path in ("/opt", "/snap"))
+_LINUX_PRIVATE_TREES = tuple(PurePosixPath(path) for path in (
+    "/run", "/var/lib", "/var/cache", "/var/log", "/var/spool", "/var/snap", "/root",
+))
+_LINUX_OPEN_TREES = (PurePosixPath("/run/media"),)
+_LINUX_VIRTUAL_TREES = (PurePosixPath("/afs"),)
+_LINUX_CONTAINER_ROOTS = frozenset(map(PurePosixPath, ("/run", "/run/media", "/srv")))
+# fsck's recovered fragments, at the root of every ext2/3/4 volume.
+_LINUX_PRIVATE_NAMES = frozenset({"lost+found"})
 INCLUDE_CATEGORIES = ("system", "apps")
 # Reason codes each --include category lifts.
 INCLUDE_REASONS = {"system": frozenset({"system_tree"}), "apps": frozenset({"app_tree", "system_package"})}
@@ -319,9 +336,10 @@ def _windows_fold(text: str) -> str:
 class GuardTables:
     """Which folders Watch refuses on one platform: folded paths and names, no I/O.
 
-    One table set is built per platform (``posix_tables()``, ``windows_tables()``)
-    and can be passed to ``WatchEligibility`` or ``PathRules`` on any machine, so the
-    Windows decisions are testable on macOS and Linux.
+    One table set is built per platform (``posix_tables()`` for macOS,
+    ``linux_tables()``, ``windows_tables()``) and can be passed to ``WatchEligibility``
+    or ``PathRules`` on any machine, so each platform's decisions are testable on
+    the others.
     """
 
     flavour: type[PurePath]
@@ -334,6 +352,7 @@ class GuardTables:
     device_trees: tuple[PurePath, ...] = ()  # device: hard floor
     home_private: tuple[str, ...] = ("library",)  # home_library, under the current home
     shared_trees: tuple[PurePath, ...] = ()  # homes shared by every user (Windows Public)
+    open_trees: tuple[PurePath, ...] = ()  # inside a private or system tree, but open (Linux /run/media)
     private_names: frozenset[str] = _WINDOWS_PRIVATE_NAMES  # private_system, any depth
     install_names: frozenset[str] = frozenset()  # app_tree, any depth
     volume_system_names: frozenset[str] = frozenset()  # system_tree, under a volume root
@@ -362,6 +381,25 @@ def posix_tables() -> GuardTables:
         container_roots=_CONTAINER_ROOTS,
         user_parents=frozenset(map(PurePosixPath, ("/users", "/home"))),
         device_trees=_DEVICE_TREES,
+    )
+
+
+def linux_tables() -> GuardTables:
+    """The POSIX rules plus Linux's own system, app and runtime folders."""
+    posix = posix_tables()
+    return GuardTables(
+        flavour=PurePosixPath,
+        system_trees=posix.system_trees + _LINUX_SYSTEM_TREES,
+        app_trees=posix.app_trees + _LINUX_APP_TREES,
+        virtual_trees=posix.virtual_trees + _LINUX_VIRTUAL_TREES,
+        private_trees=posix.private_trees + _LINUX_PRIVATE_TREES,
+        container_roots=posix.container_roots | _LINUX_CONTAINER_ROOTS,
+        user_parents=posix.user_parents,
+        device_trees=posix.device_trees,
+        # ~/snap holds each snap app's own data and settings, like ~/Library on macOS.
+        home_private=posix.home_private + ("snap",),
+        open_trees=_LINUX_OPEN_TREES,
+        private_names=posix.private_names | _LINUX_PRIVATE_NAMES,
     )
 
 
@@ -396,7 +434,8 @@ def platform_tables() -> GuardTables:
     """The tables for this machine, built once."""
     global _platform_tables
     if _platform_tables is None:
-        _platform_tables = windows_tables() if sys.platform == "win32" else posix_tables()
+        _platform_tables = (windows_tables() if sys.platform == "win32"
+                            else linux_tables() if sys.platform.startswith("linux") else posix_tables())
     return _platform_tables
 
 
@@ -525,10 +564,17 @@ class PathRules:
         ):
             yield "virtual_tree", depth
         top = parts[1] if size > 1 and folded.drive else None
-        if depth := max(trees(tables.private_trees), deepest(lambda part: part in tables.private_names),
+        opened = trees(tables.open_trees)
+
+        def closed(prefixes) -> int:
+            # A private or system tree at or above an open tree doesn't reach into it.
+            depth = trees(prefixes)
+            return depth if depth > opened else 0
+
+        if depth := max(closed(tables.private_trees), deepest(lambda part: part in tables.private_names),
                         2 if top in tables.volume_private_names else 0):
             yield "private_system", depth
-        if depth := max(trees(tables.system_trees), 2 if top in tables.volume_system_names else 0):
+        if depth := max(closed(tables.system_trees), 2 if top in tables.volume_system_names else 0):
             yield "system_tree", depth
         if depth := max(trees(tables.app_trees), 2 if top in tables.volume_app_names else 0,
                         deepest(lambda part: part in tables.install_names)):

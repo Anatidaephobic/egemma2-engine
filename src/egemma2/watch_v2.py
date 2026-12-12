@@ -1,4 +1,4 @@
-"""Three-phase, two-pass macOS watch scheduler and interactive GPU gate (DESIGN_V02.md §4.2-4.3)."""
+"""Three-phase, two-pass watch scheduler and interactive GPU gate (DESIGN_V02.md §4.2-4.3)."""
 
 from __future__ import annotations
 
@@ -29,11 +29,13 @@ from ._watch_state import FileStage, QueuedFile, RootScan, WatchState
 from .engine import DEFAULT_MODEL_ID, has_audio_stream
 from .macos_helper import MAX_HTML_RENDER_BYTES
 from .macos_helper import HelperClient as MacHelperClient
+from .linux_helper import LinuxHelperClient
 from .windows_helper import WindowsHelperClient
 
 # The optional helper for this platform, under one name so callers and tests
 # replace a single factory.
-HelperClient = WindowsHelperClient if sys.platform == "win32" else MacHelperClient
+HelperClient = (WindowsHelperClient if sys.platform == "win32"
+                else LinuxHelperClient if sys.platform.startswith("linux") else MacHelperClient)
 from .store import (
     AUDIO_EXTENSIONS,
     CODE_EXTENSIONS,
@@ -703,6 +705,10 @@ def _default_telemetry() -> dict[str, Any]:
         from .windows_platform import telemetry_dict
 
         return telemetry_dict()
+    if sys.platform.startswith("linux"):
+        from .linux_platform import telemetry_dict as linux_telemetry
+
+        return linux_telemetry()
     return {
         "low_power": False,
         "thermal_state": "nominal",
