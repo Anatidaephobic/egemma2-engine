@@ -154,7 +154,7 @@ def _dir_with(tmp_path: Path, n: int) -> Path:
 
 def test_ordinal_paging_resumes_and_detects_changes(tmp_path: Path) -> None:
     d = _dir_with(tmp_path, 25)
-    stamp = _watch_dir.directory_stamp(d.lstat())
+    stamp = _watch_dir.directory_stamp(_fsio.lstat(d))
     read = lambda start, proof: _watch_dir.read_ordinal_page(  # noqa: E731
         d, stamp, start, proof, check_volume=lambda p: None, max_names=10,
     )
@@ -173,7 +173,7 @@ def test_ordinal_paging_resumes_and_detects_changes(tmp_path: Path) -> None:
 
 def test_ordinal_paging_refuses_a_stale_anchor(tmp_path: Path) -> None:
     d = _dir_with(tmp_path, 12)
-    stamp = _watch_dir.directory_stamp(d.lstat())
+    stamp = _watch_dir.directory_stamp(_fsio.lstat(d))
     page = _watch_dir.read_ordinal_page(d, stamp, 0, None, check_volume=lambda p: None, max_names=5)
     forged = [page.start, page.next, page.eof, "0" * 32]
     with pytest.raises(_watch_dir.ChangedDirectory):
@@ -236,7 +236,8 @@ def test_windows_volume_check_accepts_the_system_drive() -> None:
 def test_windows_cpu_ticks_and_telemetry_are_live() -> None:
     assert _watch_cpu._read_host_ticks() is not None
     t = windows_platform.system_telemetry()
-    assert t.idle_seconds >= 0
+    assert t.hid_idle_seconds is None or t.hid_idle_seconds >= 0
+    assert isinstance(t.on_battery, bool) and t.num_cores >= 1
 
 
 # --- Windows helper (PDF via pdfium, HTML via headless Edge) ----------------------
@@ -300,3 +301,28 @@ def test_documents_dir_resolves_known_folder_on_windows():
     from egemma2 import windows_platform
 
     assert windows_platform.documents_dir().is_absolute()
+
+
+def test_with_times_replaces_only_the_directory_times(tmp_path: Path) -> None:
+    info = os.lstat(tmp_path)
+    fresh = _fsio._with_times(info, 1_700_000_000_123_456_789, 1_700_000_001_000_000_000)
+    assert (fresh.st_mtime_ns, fresh.st_ctime_ns) == (1_700_000_000_123_456_789, 1_700_000_001_000_000_000)
+    assert int(fresh.st_mtime) == fresh[8] == 1_700_000_000
+    assert (fresh.st_mode, fresh.st_ino, fresh.st_dev, fresh.st_atime_ns) == (
+        info.st_mode, info.st_ino, info.st_dev, info.st_atime_ns,
+    )
+    assert _fsio.lstat(tmp_path).st_ino == info.st_ino
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory handles")
+def test_windows_directory_stamp_sees_a_new_entry(tmp_path: Path) -> None:
+    from egemma2._watch_reconcile import directory_stamp
+
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "a.txt").write_text("x")
+    before = directory_stamp(_fsio.lstat(d))
+    assert directory_stamp(_fsio.fstat_dir(_fsio.open_dir(d))) == before
+    (d / "zzz-new.txt").write_text("y")
+    after = directory_stamp(_fsio.lstat(d))
+    assert after[:2] == before[:2] and after != before

@@ -16,6 +16,7 @@ import os
 import stat
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 from collections.abc import Iterator
 from typing import BinaryIO, Union
 
@@ -36,8 +37,43 @@ def _is_link_like(info: os.stat_result) -> bool:
     )
 
 
+_STAT_EXTRA_FIELDS = (
+    "st_atime", "st_mtime", "st_ctime", "st_atime_ns", "st_mtime_ns", "st_ctime_ns",
+    "st_blksize", "st_blocks", "st_rdev", "st_flags", "st_gen", "st_birthtime", "st_birthtime_ns",
+    "st_file_attributes", "st_reparse_tag", "st_fstype", "st_rsize", "st_creator", "st_type",
+)
+
+
+def _with_times(info: os.stat_result, mtime_ns: int, ctime_ns: int) -> os.stat_result:
+    """Copy a stat result with its modification and change times replaced."""
+    fields = list(info[:10])
+    fields[8], fields[9] = mtime_ns // 1_000_000_000, ctime_ns // 1_000_000_000
+    extra = {name: getattr(info, name) for name in _STAT_EXTRA_FIELDS if hasattr(info, name)}
+    extra.update(st_mtime=mtime_ns / 1e9, st_mtime_ns=mtime_ns, st_ctime=ctime_ns / 1e9, st_ctime_ns=ctime_ns)
+    return os.stat_result(fields, extra)
+
+
+def lstat(path: os.PathLike[str] | str) -> os.stat_result:
+    """``os.lstat``, but with live directory times on Windows.
+
+    A by-name stat of a directory on Windows can return the copy of its
+    timestamps kept in the parent's index, which NTFS updates lazily, so a new
+    entry may not change ``st_mtime``. Directory checkpoints depend on that, so
+    read LastWriteTime and ChangeTime from an open handle instead; ``st_ctime``
+    is then the real change time, not the creation time.
+    """
+    info = path.lstat() if isinstance(path, Path) else os.lstat(path)
+    if IS_WINDOWS and stat.S_ISDIR(info.st_mode) and not _is_link_like(info):
+        try:
+            mtime_ns, ctime_ns = _handle_times_ns(os.fspath(path))
+        except OSError:
+            return info
+        return _with_times(info, mtime_ns, ctime_ns)
+    return info
+
+
 def _checked_dir(path: str) -> os.stat_result:
-    info = os.lstat(path)
+    info = lstat(path)
     if _is_link_like(info):
         raise OSError(errno.ELOOP, "Refusing to follow a link or junction", path)
     if not stat.S_ISDIR(info.st_mode):
@@ -144,6 +180,48 @@ if IS_WINDOWS:
                               ctypes.POINTER(_OVERLAPPED)]
     _UnlockFileEx.restype = wintypes.BOOL
 
+    _FILE_READ_ATTRIBUTES = 0x80
+    _FILE_SHARE_ALL = 0x7
+    _OPEN_EXISTING = 3
+    _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    _FILE_BASIC_INFO_CLASS = 0
+    _INVALID_HANDLE = ctypes.c_void_p(-1).value
+    _FILETIME_UNIX_EPOCH = 116444736000000000
+
+    class _FILE_BASIC_INFO(ctypes.Structure):
+        _fields_ = [("CreationTime", ctypes.c_int64), ("LastAccessTime", ctypes.c_int64),
+                    ("LastWriteTime", ctypes.c_int64), ("ChangeTime", ctypes.c_int64),
+                    ("FileAttributes", wintypes.DWORD)]
+
+    _CreateFileW = _kernel32.CreateFileW
+    _CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                             wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    _CreateFileW.restype = ctypes.c_void_p
+    _GetFileInformationByHandleEx = _kernel32.GetFileInformationByHandleEx
+    _GetFileInformationByHandleEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _GetFileInformationByHandleEx.restype = wintypes.BOOL
+    _CloseHandle = _kernel32.CloseHandle
+    _CloseHandle.argtypes = [ctypes.c_void_p]
+    _CloseHandle.restype = wintypes.BOOL
+
+    def _handle_times_ns(path: str) -> tuple[int, int]:
+        handle = _CreateFileW(
+            path, _FILE_READ_ATTRIBUTES, _FILE_SHARE_ALL, None, _OPEN_EXISTING,
+            _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT, None,
+        )
+        if handle is None or handle == _INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            info = _FILE_BASIC_INFO()
+            if not _GetFileInformationByHandleEx(handle, _FILE_BASIC_INFO_CLASS, ctypes.byref(info),
+                                                 ctypes.sizeof(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return ((info.LastWriteTime - _FILETIME_UNIX_EPOCH) * 100,
+                    (info.ChangeTime - _FILETIME_UNIX_EPOCH) * 100)
+        finally:
+            _CloseHandle(handle)
+
     def _handle(fd: int) -> int:
         return msvcrt.get_osfhandle(fd)
 
@@ -163,6 +241,9 @@ if IS_WINDOWS:
             raise ctypes.WinError(ctypes.get_last_error())
 else:
     import fcntl
+
+    def _handle_times_ns(path: str) -> tuple[int, int]:
+        raise OSError(errno.ENOTSUP, "Handle times are only read on Windows", path)
 
     def _lock(fd: int, *, exclusive: bool, blocking: bool) -> None:
         fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (0 if blocking else fcntl.LOCK_NB))

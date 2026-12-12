@@ -420,7 +420,7 @@ class WatchEligibility:
             return reason, info
         try:
             if info is None:
-                info = path.lstat()
+                info = _fsio.lstat(path)
             mode = info.st_mode
             if stat.S_ISLNK(mode):
                 return "symlink", info

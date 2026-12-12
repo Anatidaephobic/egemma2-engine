@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import builtins
 import dataclasses
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows uses LockFileEx; see test_windows_port.py
+    fcntl = None
 import hashlib
 import json
 import os
@@ -20,7 +23,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from egemma2 import _iwork, _watch_cpu, chunking_v2, fs_guards, media_v2, watch_v2
+from egemma2 import _fsio, _iwork, _watch_cpu, chunking_v2, fs_guards, media_v2, watch_v2
 from egemma2.macos_helper import PdfPageInfo, SystemTelemetry
 from egemma2.cli import build_parser, main
 from egemma2.server import create_app
@@ -158,6 +161,7 @@ def test_interactive_gpu_gate_waits_for_separate_process(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.skipif(fcntl is None, reason="checks flock calls")
 def test_interactive_gpu_gate_shares_one_lock_for_overlapping_requests(tmp_path):
     path = tmp_path / "interactive.lock"
     gate, watcher = InteractiveGPUGate(path), InteractiveGPUGate(path)
@@ -192,7 +196,7 @@ def test_interactive_gpu_gate_shares_one_lock_for_overlapping_requests(tmp_path)
 def test_default_interactive_lock_path_ignores_blank_override(monkeypatch):
     monkeypatch.setenv("EGEMMA2_INTERACTIVE_LOCK", "   ")
     default_path = watch_v2.default_interactive_lock_path()
-    assert default_path.name == f"egemma2-interactive-{os.getuid()}.lock"
+    assert default_path.name == f"egemma2-interactive-{_fsio.user_tag()}.lock"
 
 
 def test_interactive_gpu_gate_rejects_non_file(tmp_path):

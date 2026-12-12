@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from mlx_vlm import embedding_loader, utils as mlx_utils
+pytest.importorskip("mlx_vlm", reason="MLX backend test")
+from mlx_vlm import embedding_loader, utils as mlx_utils  # noqa: E402
 
 from egemma2 import engine as engine_mod, mcp_server, server
 from egemma2.engine import EmbeddingEngine

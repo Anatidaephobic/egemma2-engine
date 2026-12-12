@@ -48,6 +48,7 @@ On Apple Silicon nothing changes: the dependency markers still install only `mlx
 |---|---|
 | MLX / mlx-vlm 8-bit | PyTorch + transformers, bf16 on CUDA/XPU, fp32 on CPU |
 | `flock`, `openat`-style directory handles | `LockFileEx`; path-based directory references that refuse reparse points (`_fsio.py`) |
+| Directory change stamps from `stat` | Live LastWriteTime and ChangeTime read from a directory handle (`_fsio.lstat`), because a by-name stat can return the parent index's lazily updated copy |
 | APFS directory cookies for resumable discovery | Ordinal paging on local NTFS/ReFS; other filesystems are reported as partial, as on macOS |
 | iCloud dataless files | OneDrive / cloud placeholders (`RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN`, `OFFLINE`) are skipped, never hydrated |
 | `/System`, `/Library`, `~/Library`, bundles | `C:\Windows`, `Program Files`, `ProgramData`, `$Recycle.Bin`, `System Volume Information`, `~/AppData`, other users' profiles |
@@ -81,6 +82,8 @@ All of this ran on Linux in the cloud. Hugging Face model downloads were blocked
 - **Long paths** beyond 260 characters when long-path support is off.
 
 ## Suggested first run on a Windows PC
+
+On Windows the tests keep their temporary files in `C:\egemma2-pytest\<user>` instead of the system temp folder, which sits under AppData where Watch never looks. Set `EGEMMA2_TEST_TMP` to use another folder outside `C:\Users`.
 
 ```powershell
 uv sync

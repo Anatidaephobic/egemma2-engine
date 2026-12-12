@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+from . import _fsio
 from .fs_guards import _stat_is_dataless
 from .store_v2 import StoreV2
 
@@ -76,7 +77,7 @@ def _confirmed_missing(path: Path, root: Path, coverage: _Coverage, indexed_devi
             st = child.lstat()
         except FileNotFoundError:
             try:
-                return covered[1].get("stamp") == directory_stamp(current.lstat())
+                return covered[1].get("stamp") == directory_stamp(_fsio.lstat(current))
             except OSError:
                 return False
         except OSError:

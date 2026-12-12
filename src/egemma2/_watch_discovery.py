@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import _iwork, fs_guards
+from . import _fsio, _iwork, fs_guards
 from ._watch_dir import ChangedDirectory, read_page, read_uncapped_page
 from ._watch_reconcile import directory_stamp
 from ._watch_state import RootScan, WatchState
@@ -131,7 +131,7 @@ def advance(
                 continue
             if kind := classify(path):
                 files.append((str(path), {"dir_stamp": stamp, "kind": kind}))
-        if directory_stamp(directory.lstat()) != stamp:
+        if directory_stamp(_fsio.lstat(directory)) != stamp:
             raise ChangedDirectory
     except ChangedDirectory:
         state.reset_directory(scan, task)

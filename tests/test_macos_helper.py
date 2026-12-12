@@ -29,6 +29,12 @@ from egemma2.macos_helper import (
 from egemma2.media_v2 import route_pdf_page
 
 
+_macos_only = pytest.mark.skipif(
+    sys.platform != "darwin" or not Path("/usr/bin/swiftc").is_file(),
+    reason="builds or plans the native macOS helper",
+)
+
+
 def test_info_plist() -> None:
     info = plistlib.loads(render_info_plist().encode())
     assert info["LSUIElement"] is True
@@ -58,6 +64,7 @@ def test_launchd_plist(tmp_path: Path) -> None:
     assert Path(plist["StandardErrorPath"]).parent == tmp_path
 
 
+@_macos_only
 def test_setup_plan_is_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def no_subprocess(*args, **kwargs):
         pytest.fail("setup plan launched a subprocess")
@@ -327,6 +334,7 @@ def test_native_stdio_keeps_running_after_response_encoding_error(
     assert SystemTelemetry(**telemetry["result"]).num_cores >= 1
 
 
+@_macos_only
 def test_native_helper_repairs_unpaired_utf16_surrogates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

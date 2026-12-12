@@ -169,7 +169,7 @@ def read_ordinal_page(
             raise ChangedDirectory
     else:
         page = _ordinal_page(path, start, max_names)
-    if directory_stamp(path.lstat()) != stamp:
+    if directory_stamp(_fsio.lstat(path)) != stamp:
         raise ChangedDirectory
     return page
 
@@ -204,7 +204,7 @@ def read_page(path: Path, stamp: list[int], start: int, proof: list | None) -> D
                 raise ChangedDirectory
         else:
             page = _page(fd, start)
-        if directory_stamp(os.fstat(fd)) != stamp or directory_stamp(path.lstat()) != stamp:
+        if directory_stamp(os.fstat(fd)) != stamp or directory_stamp(_fsio.lstat(path)) != stamp:
             raise ChangedDirectory
         return page
     finally:
@@ -226,7 +226,7 @@ def read_uncapped_page(path: Path, stamp: list[int], start: int) -> DirPage:
         max_names = 128
         with os.scandir(fd) as entries:
             names = [entry.name for entry in islice(entries, start, start + max_names + 1)]
-        if directory_stamp(_fsio.fstat_dir(fd)) != stamp or directory_stamp(path.lstat()) != stamp:
+        if directory_stamp(_fsio.fstat_dir(fd)) != stamp or directory_stamp(_fsio.lstat(path)) != stamp:
             raise ChangedDirectory
         eof = len(names) <= max_names
         names = names[:max_names]

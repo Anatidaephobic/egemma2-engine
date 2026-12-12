@@ -464,7 +464,7 @@ def _discovered_file(
         return None, 0
     directory = path.parent
     try:
-        if _watch_reconcile.directory_stamp(directory.lstat()) != job.payload["dir_stamp"]:
+        if _watch_reconcile.directory_stamp(_fsio.lstat(directory)) != job.payload["dir_stamp"]:
             return None, 0  # A newer traversal must vet this directory again.
     except OSError:
         return None, 0
@@ -994,7 +994,7 @@ def run_watch_slice(
         if quarantine.is_quarantined(path, case_alias=st if synthesized_name else None):
             return None
         try:
-            if _watch_reconcile.directory_stamp(item.dir_path.lstat()) != item.directory_stamp:
+            if _watch_reconcile.directory_stamp(_fsio.lstat(item.dir_path)) != item.directory_stamp:
                 return None
         except OSError:
             return None
@@ -1597,7 +1597,7 @@ def run_watch_slice(
                         return False
                     if (reason or source is None or list(_file_stamp(path, source)) != readme
                             or quarantine.is_quarantined(path)):
-                        return _watch_reconcile.directory_stamp(parent.lstat()) == stamp
+                        return _watch_reconcile.directory_stamp(_fsio.lstat(parent)) == stamp
 
                 required = 1 if readme else 4
                 for index, entry in enumerate(entries):
@@ -1613,7 +1613,7 @@ def run_watch_slice(
                         required -= 1
                         if required == 0:
                             return False
-                return _watch_reconcile.directory_stamp(parent.lstat()) == stamp
+                return _watch_reconcile.directory_stamp(_fsio.lstat(parent)) == stamp
         except OSError:
             return False
 
