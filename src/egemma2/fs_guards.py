@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import ntpath
 import os
 import re
@@ -148,21 +149,33 @@ _PACKAGE_SUFFIXES = frozenset({
 _BACKUP_NAMES = frozenset({
     "backups.backupdb", ".mobilebackups", ".timemachine", "com.apple.timemachine.localsnapshots",
 })
-# OS-installed trees and app/framework bundles. Skipped by default; Watch's
-# include_system opt-in (`--include-system`) indexes them like other folders.
+# The OS itself (`system`) and installed software (`apps`, with app/framework
+# bundles). Skipped by default; `--include system` / `--include apps` lift them.
 _SYSTEM_TREES = tuple(PurePosixPath(path) for path in (
-    "/system", "/library", "/applications", "/bin", "/sbin", "/usr", "/etc", "/private/etc",
+    "/system", "/library", "/bin", "/sbin", "/usr", "/etc", "/private/etc",
 ))
+_APP_TREES = (PurePosixPath("/applications"),)
 _SYSTEM_PACKAGE_SUFFIXES = frozenset({".app", ".bundle", ".framework", ".kext", ".pkg"})
-# Always skipped, even with include_system: device, network and firmlinked
-# duplicate views, plus root-only system databases, swap and root's home.
-_VIRTUAL_TREES = tuple(PurePosixPath(path) for path in (
-    "/dev", "/.vol", "/network", "/net", "/proc", "/sys", "/system/volumes",
-))
+# Network and firmlinked duplicate views, plus root-only system databases, swap
+# and root's home. Only an --allow entry lifts these.
+_VIRTUAL_TREES = tuple(PurePosixPath(path) for path in ("/network", "/net", "/system/volumes"))
 _PRIVATE_SYSTEM_TREES = tuple(PurePosixPath(path) for path in (
     "/private/var/db", "/private/var/vm", "/private/var/root", "/var/db", "/var/root",
 ))
-SYSTEM_SKIP_REASONS = frozenset({"system_tree", "system_package"})
+# Device and kernel trees: reads can block forever, and /.vol names every file
+# again by id. Part of the hard floor that nothing lifts.
+_DEVICE_TREES = tuple(PurePosixPath(path) for path in ("/dev", "/proc", "/sys", "/.vol"))
+INCLUDE_CATEGORIES = ("system", "apps")
+# Reason codes each --include category lifts.
+INCLUDE_REASONS = {"system": frozenset({"system_tree"}), "apps": frozenset({"app_tree", "system_package"})}
+SYSTEM_SKIP_REASONS = frozenset({"system_tree", "app_tree", "system_package"})
+# Never lifted, not even by --allow: Watch's own index and state (it would index its
+# own writes), invalid names, device trees, links and junctions (loops), pipes and
+# other special files (reads block), placeholders (reads download and can stall),
+# and other volumes mounted inside a root (they can loop back to a parent).
+HARD_FLOOR_REASONS = frozenset({
+    "excluded", "invalid_path", "device", "symlink", "special", "dataless", "mount", "outside_root",
+})
 _CONTAINER_ROOTS = frozenset(map(PurePosixPath, (
     "/", "/users", "/home", "/volumes", "/mnt", "/media", "/private", "/private/var", "/var",
 )))
@@ -178,20 +191,24 @@ _WINDOWS_PRIVATE_NAMES = frozenset({
 # Folders directly under any Windows volume root. The OS keeps old installs, the
 # recovery image and performance logs there: never personal.
 _WINDOWS_VOLUME_PRIVATE_NAMES = frozenset({"windows.old", "recovery", "perflogs"})
+# A Windows install under any volume root (a second or older system).
+_WINDOWS_VOLUME_SYSTEM_NAMES = frozenset({"windows"})
 # Installed software under any volume root, so D:\Program Files counts like
 # C:\Program Files. WindowsApps, WpSystem and XboxGames are where the Store and Xbox
 # app install to when a second drive is chosen.
-_WINDOWS_VOLUME_SYSTEM_NAMES = frozenset({
-    "windows", "program files", "program files (x86)", "windowsapps", "wpsystem", "xboxgames",
+_WINDOWS_VOLUME_APP_NAMES = frozenset({
+    "program files", "program files (x86)", "windowsapps", "wpsystem", "xboxgames",
 })
 # Installed software at any depth: every Steam library keeps its games in steamapps.
 _WINDOWS_INSTALL_NAMES = frozenset({"steamapps"})
-# Device and volume namespaces (\\.\PhysicalDrive0, \\?\Volume{...}, \\?\GLOBALROOT)
-# and WSL's Linux file systems. The first are raw devices or second names for a
-# volume; the second hold a Linux system our Windows rules don't describe, behind a
-# slow network file system. Prefixes are folded and checked after \\?\C:\ and
-# \\?\UNC\ have been rewritten to their ordinary forms.
-_WINDOWS_DEVICE_PREFIXES = ("\\\\.\\", "\\\\?\\", "\\\\wsl$\\", "\\\\wsl.localhost\\")
+# Second names for a volume (\\?\Volume{...}) and WSL's Linux file systems, which
+# hold a Linux system our Windows rules don't describe, behind a slow network file
+# system. Only an --allow entry lifts these.
+_WINDOWS_VIRTUAL_PREFIXES = ("\\\\?\\volume{", "\\\\wsl$\\", "\\\\wsl.localhost\\")
+# Devices, pipes and the NT object namespace (\\.\PhysicalDrive0, \\.\pipe\x,
+# \\?\GLOBALROOT\...): part of the hard floor. Prefixes are folded and checked after
+# \\?\C:\ and \\?\UNC\ have been rewritten to their ordinary forms.
+_WINDOWS_DEVICE_PREFIXES = ("\\\\.\\", "\\\\?\\")
 # Known folders that system_tree and the user folders follow on Windows, read with
 # SHGetKnownFolderPath so a relocated install is found even when the environment
 # variables were changed for this process.
@@ -261,10 +278,12 @@ def windows_system_trees(
     return {
         "system": fold(
             env.get("SystemRoot") or env.get("windir") or drive + "\\Windows", known.get("windows"),
+            env.get("ProgramData") or drive + "\\ProgramData", known.get("program_data"),
+        ),
+        "apps": fold(
             env.get("ProgramFiles") or drive + "\\Program Files", known.get("program_files"),
             env.get("ProgramFiles(x86)") or drive + "\\Program Files (x86)", known.get("program_files_x86"),
             env.get("ProgramW6432"),
-            env.get("ProgramData") or drive + "\\ProgramData", known.get("program_data"),
         ),
         "private": fold(
             drive + "\\Recovery", drive + "\\Windows.old", drive + "\\PerfLogs",
@@ -306,18 +325,22 @@ class GuardTables:
     """
 
     flavour: type[PurePath]
-    system_trees: tuple[PurePath, ...]  # system_tree, lifted by include_system
-    virtual_trees: tuple[PurePath, ...]  # virtual_tree, never lifted
-    private_trees: tuple[PurePath, ...]  # private_system, never lifted
+    system_trees: tuple[PurePath, ...]  # system_tree, lifted by --include system
+    app_trees: tuple[PurePath, ...]  # app_tree, lifted by --include apps
+    virtual_trees: tuple[PurePath, ...]  # virtual_tree
+    private_trees: tuple[PurePath, ...]  # private_system
     container_roots: frozenset[PurePath]  # container_root, never a Watch root
     user_parents: frozenset[PurePath]  # folders that hold user homes
+    device_trees: tuple[PurePath, ...] = ()  # device: hard floor
     home_private: tuple[str, ...] = ("library",)  # home_library, under the current home
     shared_trees: tuple[PurePath, ...] = ()  # homes shared by every user (Windows Public)
     private_names: frozenset[str] = _WINDOWS_PRIVATE_NAMES  # private_system, any depth
-    install_names: frozenset[str] = frozenset()  # system_tree, any depth
+    install_names: frozenset[str] = frozenset()  # app_tree, any depth
     volume_system_names: frozenset[str] = frozenset()  # system_tree, under a volume root
+    volume_app_names: frozenset[str] = frozenset()  # app_tree, under a volume root
     volume_private_names: frozenset[str] = frozenset()  # private_system, under a volume root
-    device_prefixes: tuple[str, ...] = ()  # virtual_tree, by folded prefix
+    virtual_prefixes: tuple[str, ...] = ()  # virtual_tree, by folded prefix
+    device_prefixes: tuple[str, ...] = ()  # device, by folded prefix (after virtual_prefixes)
 
     @property
     def windows(self) -> bool:
@@ -333,10 +356,12 @@ def posix_tables() -> GuardTables:
     return GuardTables(
         flavour=PurePosixPath,
         system_trees=_SYSTEM_TREES,
+        app_trees=_APP_TREES,
         virtual_trees=_VIRTUAL_TREES,
         private_trees=_PRIVATE_SYSTEM_TREES,
         container_roots=_CONTAINER_ROOTS,
         user_parents=frozenset(map(PurePosixPath, ("/users", "/home"))),
+        device_trees=_DEVICE_TREES,
     )
 
 
@@ -348,6 +373,7 @@ def windows_tables(
     return GuardTables(
         flavour=flavour,
         system_trees=tuple(map(flavour, trees["system"])),
+        app_trees=tuple(map(flavour, trees["apps"])),
         virtual_trees=(),
         private_trees=tuple(map(flavour, trees["private"])),
         container_roots=frozenset(map(flavour, trees["containers"])),
@@ -356,7 +382,9 @@ def windows_tables(
         shared_trees=tuple(map(flavour, trees["shared"])),
         install_names=_WINDOWS_INSTALL_NAMES,
         volume_system_names=_WINDOWS_VOLUME_SYSTEM_NAMES,
+        volume_app_names=_WINDOWS_VOLUME_APP_NAMES,
         volume_private_names=_WINDOWS_VOLUME_PRIVATE_NAMES,
+        virtual_prefixes=_WINDOWS_VIRTUAL_PREFIXES,
         device_prefixes=_WINDOWS_DEVICE_PREFIXES,
     )
 
@@ -372,19 +400,57 @@ def platform_tables() -> GuardTables:
     return _platform_tables
 
 
+def normalize_include(include: Iterable[str] = (), *, include_system: bool = False) -> frozenset[str]:
+    """Validate --include categories; ``include_system`` is shorthand for all of them."""
+    chosen = frozenset(include) | (frozenset(INCLUDE_CATEGORIES) if include_system else frozenset())
+    unknown = chosen - frozenset(INCLUDE_CATEGORIES)
+    if unknown:
+        raise ValueError(f"unknown --include category: {', '.join(sorted(unknown))} "
+                         f"(choose from {', '.join(INCLUDE_CATEGORIES)})")
+    return chosen
+
+
+@dataclass(frozen=True)
+class Lift:
+    """How much of the built-in rules an allow or deny entry lifts for one path.
+
+    ``depth`` counts path parts: a built-in rule that matched at a folder this deep
+    or shallower is lifted; one that matched deeper still applies.
+    """
+
+    depth: int = 0
+    denied: bool = False
+    passage: bool = False  # A folder on the way to an allowed path, opened for that path only.
+    covered: bool = False  # The path is an allowed path or inside one.
+
+
 class PathRules:
     """The I/O-free half of WatchEligibility: which locations are refused, and why.
 
     ``path`` and ``home`` are absolute paths in the tables' flavour (a real ``Path``
     on this machine, or a ``PureWindowsPath`` in a test on another one).
+
+    Precedence, from strongest:
+
+    1. The hard floor (``HARD_FLOOR_REASONS``) refuses whatever the lists say.
+    2. ``allow`` and ``deny``: the entry that names the path or its closest folder
+       wins; when an allow and a deny name the same path, deny wins. A folder on
+       the way to an allowed path is opened just enough to reach it (a passage),
+       even inside a denied folder; its other contents follow the usual rules.
+    3. Built-in rules. An allow entry lifts every rule that matched the allowed
+       path or a folder above it; rules that match something inside it (a hidden
+       folder, a secret, a recycle bin, another home) still apply. ``include``
+       lifts the system_tree and app_tree categories everywhere.
     """
 
     def __init__(
-        self, tables: GuardTables, home: PathLike, *, include_system: bool = False,
-        excluded_paths: Collection[PurePath] = frozenset(), excluded_trees: Collection[PurePath] = (),
+        self, tables: GuardTables, home: PathLike, *, include: Iterable[str] = (),
+        include_system: bool = False, excluded_paths: Collection[PurePath] = frozenset(),
+        excluded_trees: Collection[PurePath] = (), allow: Iterable[PurePath] = (),
+        deny: Iterable[PurePath] = (),
     ) -> None:
         self.tables = tables
-        self.include_system = include_system
+        self.include = normalize_include(include, include_system=include_system)
         self.home = tables.flavour(home)
         self._folded_home = tables.fold(home)
         self._home_private = tuple(self._folded_home / name for name in tables.home_private)
@@ -392,6 +458,8 @@ class PathRules:
         self._user_parents = (tables.user_parents | {self._folded_home.parent}) - {anchor}
         self._excluded_paths = frozenset(excluded_paths)
         self._excluded_trees = tuple(excluded_trees)
+        self._allow = tuple(dict.fromkeys(tables.fold(p) for p in allow))
+        self._deny = tuple(dict.fromkeys(tables.fold(p) for p in deny))
 
     def is_excluded(self, folded: PurePath) -> bool:
         return folded in self._excluded_paths or any(folded.is_relative_to(p) for p in self._excluded_trees)
@@ -403,6 +471,80 @@ class PathRules:
             bool(folded.drive) and folded == self.tables.flavour(folded.anchor)
         )
 
+    def lift(self, path: PathLike) -> Lift:
+        """Apply the allow and deny lists to one path (see the class docstring)."""
+        folded = self.tables.fold(path)
+        size = len(folded.parts)
+        if any(entry != folded and entry.is_relative_to(folded) for entry in self._allow):
+            return Lift(depth=size, passage=True)
+        best: tuple[int, bool] | None = None  # (depth, is_deny); deny sorts after allow on a tie.
+        for entries, is_deny in ((self._allow, False), (self._deny, True)):
+            for entry in entries:
+                if folded.is_relative_to(entry):
+                    candidate = (len(entry.parts), is_deny)
+                    best = candidate if best is None else max(best, candidate)
+        if best is None:
+            return Lift()
+        depth, is_deny = best
+        return Lift(denied=True) if is_deny else Lift(depth=depth, covered=True)
+
+    def floor_reason(self, path: PathLike) -> str | None:
+        """Hard-floor reasons that need no I/O."""
+        tables = self.tables
+        folded = tables.fold(path)
+        text = os.fspath(folded)
+        if tables.windows and ":" in text[len(folded.drive):]:
+            return "invalid_path"  # A named stream (name:stream) is not a folder or file name.
+        if self.is_excluded(folded):
+            return "excluded"
+        prefixed = text + ("\\" if tables.windows else "/")
+        if any(folded.is_relative_to(p) for p in tables.device_trees) or (
+            tables.device_prefixes and prefixed.startswith(tables.device_prefixes)
+            and not prefixed.startswith(tables.virtual_prefixes or ("\0",))
+        ):
+            return "device"
+        return None
+
+    def _matches(self, path: PathLike, folded: PurePath) -> Iterator[tuple[str, int]]:
+        """Every built-in location rule that refuses ``folded``, with the depth it matched at."""
+        tables = self.tables
+        parts = folded.parts
+        size = len(parts)
+
+        def deepest(test) -> int:
+            return max((i + 1 for i, part in enumerate(parts) if test(part)), default=0)
+
+        def trees(prefixes) -> int:
+            return max((len(p.parts) for p in prefixes if folded.is_relative_to(p)), default=0)
+
+        if depth := deepest(lambda part: part in _BACKUP_NAMES or part.startswith("com.apple.timemachine.")):
+            yield "backup", depth
+        text = os.fspath(folded) + "\\"
+        if depth := trees(tables.virtual_trees) or (
+            1 if tables.virtual_prefixes and text.startswith(tables.virtual_prefixes) else 0
+        ):
+            yield "virtual_tree", depth
+        top = parts[1] if size > 1 and folded.drive else None
+        if depth := max(trees(tables.private_trees), deepest(lambda part: part in tables.private_names),
+                        2 if top in tables.volume_private_names else 0):
+            yield "private_system", depth
+        if depth := max(trees(tables.system_trees), 2 if top in tables.volume_system_names else 0):
+            yield "system_tree", depth
+        if depth := max(trees(tables.app_trees), 2 if top in tables.volume_app_names else 0,
+                        deepest(lambda part: part in tables.install_names)):
+            yield "app_tree", depth
+        if depth := trees(self._home_private):
+            yield "home_library", depth
+        if not self._inside_home(path, folded):
+            parents = [p for p in self._user_parents if p in folded.parents]
+            if parents and not any(folded.is_relative_to(p) for p in tables.shared_trees):
+                yield "other_home", max(len(p.parts) for p in parents) + 1
+        name = folded.name
+        if name.endswith(".noindex"):
+            yield "noindex", size
+        if name == "cachedir.tag":
+            yield "marker", size
+
     def _inside_home(self, path: PathLike, folded: PurePath) -> bool:
         # Windows names are case-insensitive and may be spelled \\?\C:\...; compare
         # folded forms there. Elsewhere a case variant of the home is another folder.
@@ -410,41 +552,56 @@ class PathRules:
             return folded.is_relative_to(self._folded_home)
         return self.tables.flavour(path).is_relative_to(self.home)
 
-    def name_reason(self, path: PathLike, *, scope: str = "personal", allow_keynote_suffix: bool = False) -> str | None:
-        tables = self.tables
-        folded = tables.fold(path)
-        parts = folded.parts
-        if tables.windows and ":" in os.fspath(folded)[len(folded.drive):]:
-            return "invalid_path"  # A named stream (name:stream) is not a folder or file name.
-        if self.is_excluded(folded):
-            return "excluded"
-        if _BACKUP_NAMES.intersection(parts) or any(part.startswith("com.apple.timemachine.") for part in parts):
-            return "backup"
-        if any(folded.is_relative_to(p) for p in tables.virtual_trees) or (
-            tables.device_prefixes and (os.fspath(folded) + "\\").startswith(tables.device_prefixes)
+    def name_reason(
+        self, path: PathLike, *, scope: str = "personal", allow_keynote_suffix: bool = False,
+        lift: Lift | None = None,
+    ) -> str | None:
+        if reason := self.floor_reason(path):
+            return reason
+        lift = self.lift(path) if lift is None else lift
+        if lift.denied:
+            return "denied"
+        folded = self.tables.fold(path)
+        for reason, depth in self._matches(path, folded):
+            if depth > lift.depth and not self.included(reason):
+                return reason
+        # Filename rules see only what lies below an allowed folder, so a pair such as
+        # gen/schemas that the allow entry itself ends in is lifted with it.
+        tail = folded.parts[max(lift.depth - 1, 0):] if lift.depth else folded.parts
+        if len(folded.parts) > lift.depth and should_skip_path(
+            PurePosixPath(*tail).as_posix() if lift.depth else folded.as_posix(),
+            scope=scope, allow_keynote_suffix=allow_keynote_suffix,
         ):
-            return "virtual_tree"
-        top = parts[1] if len(parts) > 1 and folded.drive else None
-        if (any(folded.is_relative_to(p) for p in tables.private_trees)
-                or tables.private_names.intersection(parts) or top in tables.volume_private_names):
-            return "private_system"
-        if not self.include_system and (
-            any(folded.is_relative_to(p) for p in tables.system_trees)
-            or top in tables.volume_system_names or tables.install_names.intersection(parts)
-        ):
-            return "system_tree"
-        if any(folded.is_relative_to(p) for p in self._home_private):
-            return "home_library"
-        if (not self._inside_home(path, folded) and any(p in folded.parents for p in self._user_parents)
-                and not any(folded.is_relative_to(p) for p in tables.shared_trees)):
-            return "other_home"
-        if folded.name.endswith(".noindex"):
-            return "noindex"
-        if folded.name == "cachedir.tag":
-            return "marker"
-        if should_skip_path(folded.as_posix(), scope=scope, allow_keynote_suffix=allow_keynote_suffix):
             return "path_rule"
         return None
+
+    def included(self, reason: str) -> bool:
+        """Whether an --include category lifts this reason everywhere."""
+        return any(reason in INCLUDE_REASONS[category] for category in self.include)
+
+    def allow_notes(self) -> list[tuple[str, str]]:
+        """Allow entries that the hard floor overrides, by name alone: (entry, reason)."""
+        notes = []
+        for entry in self._allow:
+            if reason := self.floor_reason(entry):
+                notes.append((os.fspath(entry), reason))
+            elif any(p.is_relative_to(entry) for p in (*self._excluded_paths, *self._excluded_trees)):
+                notes.append((os.fspath(entry), "contains_watch_state"))
+        return notes
+
+
+_log = logging.getLogger("egemma2.watch")
+# Plain-language reasons for an --allow entry that the hard floor overrides.
+ALLOW_NOTE_TEXT = {
+    "excluded": "it is Watch's own index or state, and indexing it would index Watch's own writes",
+    "contains_watch_state": "it holds Watch's own index or state, which stays skipped inside it",
+    "invalid_path": "it is not a valid file or folder name",
+    "device": "it is a device or kernel path, where reads can block forever",
+    "symlink": "it is a link or junction, which Watch never follows (allow its target instead)",
+    "special": "it is a pipe, socket or device file, where reads can block",
+    "dataless": "it is a cloud placeholder; reading it would download it (keep it on this device first)",
+    "mount": "it is on another volume mounted inside the root (add it as its own root instead)",
+}
 
 
 def _long_path_name(path: str) -> str:
@@ -506,41 +663,89 @@ class WatchEligibility:
     The bulk generated-media exception for explicit roots belongs to the walker,
     not this decision. Use ``root`` as the normalized path when walking.
 
-    ``include_system`` lifts only the OS-tree (``system_tree``) and app/framework
-    bundle (``system_package``) rules. Container roots, virtual and private
-    system trees, ``~/Library`` (``~\\AppData`` on Windows), other homes,
-    backups, secrets, markers and document packages stay excluded. The location
-    rules come from ``tables`` (this platform's by default); see ``PathRules``.
+    ``include`` lifts categories of built-in rules everywhere: ``system`` the OS
+    itself (``system_tree``), ``apps`` installed software (``app_tree`` and the
+    ``system_package`` bundles). ``include_system`` means both. ``allow`` and
+    ``deny`` are the user's own path lists and beat every built-in rule; only the
+    hard floor (``HARD_FLOOR_REASONS``) beats them. See ``PathRules`` for the
+    precedence. ``excluded_paths``/``excluded_trees`` are Watch's own index and
+    state, which are on the floor. The location rules come from ``tables`` (this
+    platform's by default).
     """
 
     def __init__(
         self, root: PathLike, scope: str = "personal", excluded_paths: Iterable[PathLike] = (),
         excluded_trees: Iterable[PathLike] = (), *, home: PathLike | None = None,
-        include_system: bool = False, tables: GuardTables | None = None,
+        include_system: bool = False, include: Iterable[str] = (), allow: Iterable[PathLike] = (),
+        deny: Iterable[PathLike] = (), tables: GuardTables | None = None,
     ) -> None:
         self.tables = platform_tables() if tables is None else tables
         self.root = _watch_path(root)
         self.scope = scope
-        self.include_system = include_system
+        self.include = normalize_include(include, include_system=include_system)
+        self.include_system = set(INCLUDE_CATEGORIES) <= self.include
         self._home = _watch_path(Path.home() if home is None else home)
         self._excluded_paths = _configured_exclusions(self.tables, excluded_paths)
         self._excluded_trees = _configured_exclusions(self.tables, excluded_trees)
         self.rules = PathRules(
-            self.tables, self._home, include_system=include_system,
+            self.tables, self._home, include=self.include,
             excluded_paths=self._excluded_paths, excluded_trees=self._excluded_trees,
+            # Allow entries are taken literally: allowing a link must not allow where it points.
+            # Deny entries also cover the resolved location, which only ever skips more.
+            allow=[self.tables.fold(_watch_path(entry)) for entry in allow],
+            deny=_configured_exclusions(self.tables, deny),
         )
         self._root_is_container = self.rules.is_container(self.root)
+        self.allow_notes = self._allow_notes(allow)
+        for entry, reason in self.allow_notes:
+            _log.warning("--allow %s can't be honoured: %s", entry, ALLOW_NOTE_TEXT.get(reason, reason))
+
+    def _allow_notes(self, allow: Iterable[PathLike]) -> list[tuple[str, str]]:
+        """Allow entries for this root that the hard floor still refuses, as (entry, reason)."""
+        allow = tuple(allow)
+        if not allow:
+            return []
+        # Report each entry in the user's own spelling, not the folded form the rules compare.
+        spelled = {os.fspath(self.tables.fold(_watch_path(entry))): os.fspath(_watch_path(entry)) for entry in allow}
+        notes = [(spelled.get(entry, entry), reason) for entry, reason in self.rules.allow_notes()]
+        named = {entry for entry, _ in notes}
+        try:
+            root_dev = os.lstat(self.root).st_dev
+        except OSError:
+            root_dev = None
+        for entry in allow:
+            path = _watch_path(entry)
+            if os.fspath(path) in named or not path.is_relative_to(self.root):
+                continue
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            reason = (
+                "symlink" if _fsio._is_link_like(info) else "dataless" if _stat_is_dataless(info)
+                else "special" if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+                else "mount" if root_dev is not None and info.st_dev != root_dev else None
+            )
+            if reason:
+                notes.append((os.fspath(path), reason))
+        return notes
 
     def _is_excluded(self, folded: PurePath) -> bool:
         return self.rules.is_excluded(folded)
 
-    def _name_reason(self, path: Path, *, allow_keynote_suffix: bool = False) -> str | None:
-        return self.rules.name_reason(path, scope=self.scope, allow_keynote_suffix=allow_keynote_suffix)
+    def _name_reason(self, path: Path, *, allow_keynote_suffix: bool = False, lift: Lift | None = None) -> str | None:
+        return self.rules.name_reason(
+            path, scope=self.scope, allow_keynote_suffix=allow_keynote_suffix, lift=lift,
+        )
+
+    def _lifts_self(self, path: Path, lift: Lift) -> bool:
+        # An allowed path, or a folder on the way to one, skips its own name rules and markers.
+        return lift.depth >= len(self.tables.fold(path).parts)
 
     def _directory_reason(self, path: Path) -> str | None:
         suffix = path.suffix.lower()
         if suffix in _SYSTEM_PACKAGE_SUFFIXES:
-            if not self.include_system:
+            if not self.rules.included("system_package"):
                 return "system_package"
         elif suffix in _PACKAGE_SUFFIXES:
             return "package"
@@ -610,7 +815,7 @@ class WatchEligibility:
         path = _watch_path(path)
         if ".." in path.parts or not path.is_relative_to(self.root):
             return "outside_root", None
-        if self._root_is_container:
+        if self._root_is_container and not self.rules.lift(self.root).covered:
             return "container_root", None
         if "\0" in os.fspath(path):
             return "invalid_path", None
@@ -642,7 +847,8 @@ class WatchEligibility:
         self, path: Path, info: os.stat_result | None, *, markers: bool,
         parent_stat: os.stat_result | None, require_directory: bool = False, probe_iwork: bool = False,
     ) -> tuple[str | None, os.stat_result | None]:
-        if reason := self._name_reason(path, allow_keynote_suffix=probe_iwork):
+        lift = self.rules.lift(path)
+        if reason := self._name_reason(path, allow_keynote_suffix=probe_iwork, lift=lift):
             return reason, info
         try:
             if info is None:
@@ -664,6 +870,8 @@ class WatchEligibility:
                     sys.platform == "darwin" and _iwork.is_iwork_archive(path, info=info, parent_info=parent_stat)
                 ):
                     return ("path_rule" if path.suffix.lower() == ".key" else "unverified_iwork"), info
+                return None, info
+            if self._lifts_self(path, lift):
                 return None, info
             if reason := self._directory_reason(path):
                 return reason, info

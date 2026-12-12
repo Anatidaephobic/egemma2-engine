@@ -243,7 +243,7 @@ def test_watch_eligibility_denies_home_and_system_views_without_io(tmp_path):
         *((
             (Path("/System/Volumes/Data/Users/Current/Documents"), "virtual_tree"),
             (Path("//System/Volumes/Data/Users/Current/Documents"), "virtual_tree"),
-            (Path("/dev/disk0"), "virtual_tree"),
+            (Path("/dev/disk0"), "device"),
             (Path("/private/var/db/dslocal"), "private_system"),
         ) if sys.platform != "win32" else ()),
         (Path("/"), "container_root"),

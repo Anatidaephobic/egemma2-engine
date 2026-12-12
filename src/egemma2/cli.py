@@ -14,7 +14,7 @@ import time
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
@@ -1005,20 +1005,48 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return server.serve_stdio()
 
 
-def _system_skip_notice(skips: dict[str, int], include_system: bool) -> str | None:
-    """Name skipped OS trees/bundles so exclusion is never silent in human output."""
-    from .fs_guards import SYSTEM_SKIP_REASONS
+def _system_skip_notice(skips: dict[str, int], include: Iterable[str] | bool) -> str | None:
+    """Name skipped OS and app folders, and the flag that lifts each, so exclusion is never silent."""
+    from .fs_guards import INCLUDE_CATEGORIES, INCLUDE_REASONS, normalize_include
 
-    counts = {reason: skips[reason] for reason in sorted(SYSTEM_SKIP_REASONS) if skips.get(reason)}
-    if include_system or not counts:
+    chosen = normalize_include((), include_system=include) if isinstance(include, bool) else frozenset(include)
+    lines = []
+    what = {
+        "system": ("Windows and ProgramData folders" if sys.platform == "win32"
+                   else "macOS system folders (/System, /Library, /usr)"),
+        "apps": ("Program Files, Store and Steam folders" if sys.platform == "win32"
+                 else "/Applications and app/framework bundles"),
+    }
+    for category in INCLUDE_CATEGORIES:
+        if category in chosen:
+            continue
+        counts = {reason: skips[reason] for reason in sorted(INCLUDE_REASONS[category]) if skips.get(reason)}
+        if counts:
+            detail = ", ".join(f"{reason}={n}" for reason, n in counts.items())
+            lines.append(f"Skipped {what[category]} ({detail}). Pass --include {category} to index them.")
+    if not lines:
         return None
-    detail = ", ".join(f"{reason}={n}" for reason, n in counts.items())
-    what = (
-        "Windows, Program Files and ProgramData folders" if sys.platform == "win32"
-        else "macOS system folders and app/framework bundles"
-    )
-    return (f"Skipped system files ({detail}): {what} are "
-            "excluded by default. Pass --include-system to index them.")
+    return " ".join(lines) + " --include-system lifts both."
+
+
+def _allow_note_lines(notes: Iterable[tuple[str, str]]) -> list[str]:
+    from .fs_guards import ALLOW_NOTE_TEXT
+
+    return [f"--allow {entry} can't be honoured: {ALLOW_NOTE_TEXT.get(reason, reason)}."
+            for entry, reason in dict.fromkeys(notes)]
+
+
+def _watch_rule_args(args: argparse.Namespace) -> list[str]:
+    """The folder-rule flags, to carry into a scheduled Watch command."""
+    out: list[str] = []
+    for category in sorted(set(args.include or ())):
+        out += ["--include", category]
+    if args.include_system:
+        out.append("--include-system")
+    for flag, paths in (("--allow", args.allow), ("--deny", args.deny)):
+        for path in paths or ():
+            out += [flag, str(Path(path).expanduser().absolute())]
+    return out
 
 
 def _cmd_watch(args: argparse.Namespace) -> int:
@@ -1034,7 +1062,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         from .windows_platform import build_setup_plan as build_windows_plan
         from .windows_platform import write_task_xml
 
-        plan = build_windows_plan(watch_paths=list(roots), db_path=db_path)
+        plan = build_windows_plan(watch_paths=list(roots), db_path=db_path, rule_args=_watch_rule_args(args))
         if not args.dry_run:
             # Writes the task definition only; registering it is left to the user (see instructions).
             plan["task_xml_written"] = str(write_task_xml(plan))
@@ -1049,7 +1077,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     if args.setup:
         from .macos_helper import build_setup_plan, compile_helper_app
 
-        plan = build_setup_plan(watch_paths=list(roots), db_path=db_path)
+        plan = build_setup_plan(watch_paths=list(roots), db_path=db_path, rule_args=_watch_rule_args(args))
         if not args.dry_run:
             compiled = compile_helper_app(Path(plan["app_dir"]))
             plan["compiled_binary"] = str(compiled)
@@ -1069,6 +1097,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         max_minutes=float(args.max_minutes),
         allow_on_battery=bool(args.on_battery),
         include_system=bool(args.include_system),
+        include=tuple(sorted(set(args.include or ()))),
+        allow=tuple(Path(p).expanduser().absolute() for p in args.allow or ()),
+        deny=tuple(Path(p).expanduser().absolute() for p in args.deny or ()),
     )
 
     def discovery(stats):
@@ -1077,8 +1108,14 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             f"queued={stats.discovery_queue_depth}, discovery={stats.discovery_seconds:.1f}s"
         )
 
+    from .fs_guards import normalize_include
+
+    included = normalize_include(config.include, include_system=config.include_system)
+
     def report_system_skips(stats) -> None:
-        if notice := _system_skip_notice(stats.discovery_skips, config.include_system):
+        for line in _allow_note_lines(stats.allow_notes):
+            print(line, file=sys.stderr)
+        if notice := _system_skip_notice(stats.discovery_skips, included):
             print(notice, file=sys.stderr)
 
     if args.dry_run:
@@ -1096,6 +1133,10 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 "max_minutes": config.max_minutes,
                 "allow_on_battery": config.allow_on_battery,
                 "include_system": config.include_system,
+                "include": sorted(included),
+                "allow": [str(p) for p in config.allow],
+                "deny": [str(p) for p in config.deny],
+                "allow_notes": [{"path": entry, "reason": reason} for entry, reason in stats.allow_notes],
                 "files_discovered": stats.files_scanned,
                 "skipped_dataless": stats.discovery_skips.get("dataless", 0),
                 "skipped_datasets": stats.discovery_skips.get("dataset", 0),
@@ -1325,10 +1366,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_watch.add_argument("--on-battery", action="store_true", help="Allow indexing while running on battery power.")
     p_watch.add_argument(
+        "--include", action="append", choices=["system", "apps"], metavar="{system,apps}",
+        help="Index a category of folders skipped by default; repeatable. system: the OS itself "
+             "(macOS /System, /Library, /usr; Windows C:\\Windows, ProgramData). apps: installed software "
+             "(macOS /Applications and app bundles; Windows Program Files on any drive, Store and Steam folders).",
+    )
+    p_watch.add_argument(
         "--include-system", action="store_true",
-        help="Index OS folders (macOS: /System, /Library, /Applications, /usr and app bundles; Windows: "
-             "C:\\Windows, Program Files, ProgramData), which are skipped by default. Secrets, caches, "
-             "~/Library, AppData and device/backup trees stay excluded.",
+        help="Same as --include system --include apps (kept for existing scripts and scheduled tasks).",
+    )
+    p_watch.add_argument(
+        "--allow", action="append", metavar="PATH",
+        help="Index this folder or file even where a built-in rule skips it (AppData, ~/Library, another "
+             "home, a hidden folder, a secret...). Rules that match inside it still apply. Repeatable.",
+    )
+    p_watch.add_argument(
+        "--deny", action="append", metavar="PATH",
+        help="Never index this folder or file. The most specific --allow/--deny entry wins; a tie goes to "
+             "--deny. Repeatable.",
     )
     p_watch.add_argument("--setup", action="store_true", help="macOS: generate/compile Egemma2Helper.app and the LaunchAgent. "
                               "Windows: write a Task Scheduler definition and print how to register it.")

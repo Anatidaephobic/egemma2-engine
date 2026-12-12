@@ -26,14 +26,11 @@ ENV = {
     "ProgramData": r"C:\ProgramData",
 }
 HOME = r"C:\Users\Ana"
-NEVER = object()  # Marks a reason that include_system must not lift.
-
-
 def _rules(env=ENV, known=None, home=HOME, **kwargs) -> guards.PathRules:
     return guards.PathRules(guards.windows_tables(env, known_folders=known or {}), home, **kwargs)
 
 
-# (path, reason by default, reason with include_system; NEVER means "the same")
+# (path, reason by default, the --include category that lifts it, if any)
 WINDOWS_CASES = [
     # Personal folders, including a OneDrive folder and the shared Public profile.
     (r"C:\Users\Ana\Documents\Taxes", None, None),
@@ -43,70 +40,75 @@ WINDOWS_CASES = [
     (r"\\nas\photos\2024", None, None),
     (r"\\?\UNC\nas\photos\2024", None, None),
     (r"C:\Users\ana\documents", None, None),  # Same home, other case.
-    # Installed software: liftable with --include-system.
-    (r"C:\Windows\System32", "system_tree", None),
-    (r"c:\WINDOWS\Fonts", "system_tree", None),
-    (r"C:/Windows/Web/Wallpaper", "system_tree", None),
-    (r"C:\Program Files\Vendor\App", "system_tree", None),
-    (r"C:\Program Files (x86)\Vendor", "system_tree", None),
-    (r"C:\ProgramData\Vendor", "system_tree", None),
-    (r"D:\Program Files\Vendor", "system_tree", None),
-    (r"D:\Program Files (x86)\Vendor", "system_tree", None),
-    (r"E:\Windows\System32", "system_tree", None),
-    (r"D:\WindowsApps\Package", "system_tree", None),
-    (r"D:\XboxGames\Game\Content", "system_tree", None),
-    (r"D:\SteamLibrary\steamapps\common\Game", "system_tree", None),
-    (r"\\nas\share\Program Files\App", "system_tree", None),
-    # Other spellings of the same system folders.
-    (r"\\?\C:\Windows\System32", "system_tree", None),
-    (r"\\.\C:\Windows\System32", "system_tree", None),
-    (r"C:\Windows.\System32", "system_tree", None),
-    (r"C:\Windows \System32", "system_tree", None),
-    (r"C:\Program Files.\Vendor", "system_tree", None),
-    # App data in the current home: never lifted.
-    (r"C:\Users\Ana\AppData\Roaming\Vendor", "home_library", NEVER),
-    (r"C:\Users\Ana\AppData\Local\Programs\Editor", "home_library", NEVER),
-    (r"C:\Users\Ana\AppData\Local\Microsoft\WindowsApps", "home_library", NEVER),
-    (r"C:\Users\Ana\AppData\LocalLow\Vendor", "home_library", NEVER),
-    (r"\\?\C:\Users\ANA\AppData\Local", "home_library", NEVER),
-    (r"C:\Users\Ana\AppData.\Local", "home_library", NEVER),
-    # Other people's homes and the template profile: never lifted.
-    (r"C:\Users\Bo\Documents", "other_home", NEVER),
-    (r"C:\Users\Default\Desktop", "private_system", NEVER),
-    (r"C:\Users\Public\AppData\Vendor", "private_system", NEVER),
-    # OS-private folders on any volume: never lifted.
-    (r"C:\Windows.old\Users\Ana\Documents", "private_system", NEVER),
-    (r"D:\Windows.old\Program Files", "private_system", NEVER),
-    (r"C:\Recovery\WindowsRE", "private_system", NEVER),
-    (r"D:\Recovery\x", "private_system", NEVER),
-    (r"C:\PerfLogs\Admin", "private_system", NEVER),
-    (r"D:\$Recycle.Bin\S-1-5-21\$R1.jpg", "private_system", NEVER),
-    (r"E:\System Volume Information\x", "private_system", NEVER),
-    (r"C:\$WINDOWS.~BT\Sources", "private_system", NEVER),
-    (r"C:\$GetCurrent\media", "private_system", NEVER),
-    (r"C:\Config.Msi\x", "private_system", NEVER),
-    (r"C:\pagefile.sys", "private_system", NEVER),
-    (r"C:\hiberfil.sys", "private_system", NEVER),
-    (r"D:\swapfile.sys", "private_system", NEVER),
-    # Device paths, volume GUID paths, shadow copies and WSL: never lifted.
-    (r"\\.\PhysicalDrive0", "virtual_tree", NEVER),
-    (r"\\?\Volume{3d1c9d35-0000-0000-0000-100000000000}\Users", "virtual_tree", NEVER),
-    (r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1\Users\Ana", "virtual_tree", NEVER),
-    (r"\\wsl$\Ubuntu\home\ana", "virtual_tree", NEVER),
-    (r"\\wsl.localhost\Ubuntu\home\ana", "virtual_tree", NEVER),
+    # The OS itself: --include system.
+    (r"C:\Windows\System32", "system_tree", "system"),
+    (r"c:\WINDOWS\Fonts", "system_tree", "system"),
+    (r"C:/Windows/Web/Wallpaper", "system_tree", "system"),
+    (r"C:\ProgramData\Vendor", "system_tree", "system"),
+    (r"E:\Windows\System32", "system_tree", "system"),
+    # Installed software: --include apps.
+    (r"C:\Program Files\Vendor\App", "app_tree", "apps"),
+    (r"C:\Program Files (x86)\Vendor", "app_tree", "apps"),
+    (r"D:\Program Files\Vendor", "app_tree", "apps"),
+    (r"D:\Program Files (x86)\Vendor", "app_tree", "apps"),
+    (r"D:\WindowsApps\Package", "app_tree", "apps"),
+    (r"D:\XboxGames\Game\Content", "app_tree", "apps"),
+    (r"D:\SteamLibrary\steamapps\common\Game", "app_tree", "apps"),
+    (r"\\nas\share\Program Files\App", "app_tree", "apps"),
+    # Other spellings of the same folders.
+    (r"\\?\C:\Windows\System32", "system_tree", "system"),
+    (r"\\.\C:\Windows\System32", "system_tree", "system"),
+    (r"C:\Windows.\System32", "system_tree", "system"),
+    (r"C:\Windows \System32", "system_tree", "system"),
+    (r"C:\Program Files.\Vendor", "app_tree", "apps"),
+    # App data in the current home.
+    (r"C:\Users\Ana\AppData\Roaming\Vendor", "home_library", None),
+    (r"C:\Users\Ana\AppData\Local\Programs\Editor", "home_library", None),
+    (r"C:\Users\Ana\AppData\Local\Microsoft\WindowsApps", "home_library", None),
+    (r"C:\Users\Ana\AppData\LocalLow\Vendor", "home_library", None),
+    (r"\\?\C:\Users\ANA\AppData\Local", "home_library", None),
+    (r"C:\Users\Ana\AppData.\Local", "home_library", None),
+    # Other people's homes and the template profile.
+    (r"C:\Users\Bo\Documents", "other_home", None),
+    (r"C:\Users\Default\Desktop", "private_system", None),
+    (r"C:\Users\Public\AppData\Vendor", "private_system", None),
+    # OS-private folders on any volume.
+    (r"C:\Windows.old\Users\Ana\Documents", "private_system", None),
+    (r"D:\Windows.old\Program Files", "private_system", None),
+    (r"C:\Recovery\WindowsRE", "private_system", None),
+    (r"D:\Recovery\x", "private_system", None),
+    (r"C:\PerfLogs\Admin", "private_system", None),
+    (r"D:\$Recycle.Bin\S-1-5-21\$R1.jpg", "private_system", None),
+    (r"E:\System Volume Information\x", "private_system", None),
+    (r"C:\$WINDOWS.~BT\Sources", "private_system", None),
+    (r"C:\$GetCurrent\media", "private_system", None),
+    (r"C:\Config.Msi\x", "private_system", None),
+    (r"C:\pagefile.sys", "private_system", None),
+    (r"C:\hiberfil.sys", "private_system", None),
+    (r"D:\swapfile.sys", "private_system", None),
+    # Second names for a volume and WSL: refused unless allowed.
+    (r"\\?\Volume{3d1c9d35-0000-0000-0000-100000000000}\Users", "virtual_tree", None),
+    (r"\\wsl$\Ubuntu\home\ana", "virtual_tree", None),
+    (r"\\wsl.localhost\Ubuntu\home\ana", "virtual_tree", None),
+    # Devices, pipes and the object namespace: the hard floor.
+    (r"\\.\PhysicalDrive0", "device", None),
+    (r"\\.\pipe\some-pipe", "device", None),
+    (r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1\Users\Ana", "device", None),
     # Names Windows can't hold as a folder, and the shared name rules.
-    (r"C:\Users\Ana\Documents\notes.txt:hidden", "invalid_path", NEVER),
-    (r"C:\Windows::$INDEX_ALLOCATION", "invalid_path", NEVER),
-    (r"C:\Users\Ana\Code\.env", "path_rule", NEVER),
-    (r"C:\Users\Ana\Archive.noindex", "noindex", NEVER),
+    (r"C:\Users\Ana\Documents\notes.txt:hidden", "invalid_path", None),
+    (r"C:\Windows::$INDEX_ALLOCATION", "invalid_path", None),
+    (r"C:\Users\Ana\Code\.env", "path_rule", None),
+    (r"C:\Users\Ana\Archive.noindex", "noindex", None),
 ]
 
 
-@pytest.mark.parametrize(("path", "reason", "lifted"), WINDOWS_CASES)
-def test_windows_location_rules(path, reason, lifted):
+@pytest.mark.parametrize(("path", "reason", "category"), WINDOWS_CASES)
+def test_windows_location_rules(path, reason, category):
     assert _rules().name_reason(path) == reason
-    expected = reason if lifted is NEVER else lifted
-    assert _rules(include_system=True).name_reason(path) == expected
+    for include in guards.INCLUDE_CATEGORIES:
+        expected = None if include == category else reason
+        assert _rules(include=[include]).name_reason(path) == expected, include
+    assert _rules(include_system=True).name_reason(path) == (None if category else reason)
 
 
 @pytest.mark.parametrize("path", [
@@ -126,7 +128,7 @@ def test_windows_rules_follow_relocated_folders():
     known = {"program_data": r"F:\ProgramData", "user_profiles": r"D:\Profiles", "public": r"D:\Profiles\Shared"}
     rules = _rules(env, known, home=r"D:\Profiles\ana")
     assert rules.name_reason(r"D:\WINNT\System32") == "system_tree"
-    assert rules.name_reason(r"E:\Apps\Vendor") == "system_tree"
+    assert rules.name_reason(r"E:\Apps\Vendor") == "app_tree"
     assert rules.name_reason(r"F:\ProgramData\Vendor") == "system_tree"
     assert rules.name_reason(r"D:\Profiles\bo\Documents") == "other_home"
     assert rules.name_reason(r"D:\Profiles\Default\Desktop") == "private_system"
@@ -138,8 +140,8 @@ def test_windows_rules_follow_relocated_folders():
 def test_windows_known_folders_add_to_the_environment():
     # A process can change its own variables; the known-folder API still names the install.
     rules = _rules({"SystemDrive": "C:", "ProgramFiles": r"C:\Elsewhere"}, {"program_files": r"C:\Program Files"})
-    assert rules.name_reason(r"C:\Program Files\Vendor") == "system_tree"
-    assert rules.name_reason(r"C:\Elsewhere\Vendor") == "system_tree"
+    assert rules.name_reason(r"C:\Program Files\Vendor") == "app_tree"
+    assert rules.name_reason(r"C:\Elsewhere\Vendor") == "app_tree"
 
 
 def test_windows_exclusions_win_over_everything_else():
@@ -164,8 +166,10 @@ POSIX_CASES = [
     ("/Users/other/Documents", "other_home"),
     ("/Users/ME/Documents", "other_home"),  # Case-sensitive here, unlike Windows.
     ("/Users/Shared/Documents", "other_home"),
+    ("/Applications/Photos.app", "app_tree"),
     ("/System/Volumes/Data/Users/me", "virtual_tree"),
-    ("/dev/disk0", "virtual_tree"),
+    ("/dev/disk0", "device"),
+    ("/.vol/16777220/2", "device"),
     ("/private/var/db/dslocal", "private_system"),
     ("/Volumes/USB/System Volume Information/x", "private_system"),
     ("/Volumes/USB/$RECYCLE.BIN/x", "private_system"),
@@ -225,11 +229,30 @@ def _check(path, **kwargs):
 
 
 @windows_only
-def test_real_system_folders_are_system_trees():
-    for name in ("SystemRoot", "ProgramFiles", "ProgramData"):
+def test_real_system_and_app_folders_follow_their_category():
+    for name, reason, category in (
+        ("SystemRoot", "system_tree", "system"),
+        ("ProgramData", "system_tree", "system"),
+        ("ProgramFiles", "app_tree", "apps"),
+    ):
         path = os.environ[name]
-        assert _check(path) == "system_tree", path
-        assert _check(path, include_system=True) != "system_tree", path
+        assert _check(path) == reason, path
+        assert _check(path, include=(category,)) is None, path
+        assert _check(path, include_system=True) is None, path
+        other = "apps" if category == "system" else "system"
+        assert _check(path, include=(other,)) == reason, path
+        assert _check(path, allow=(path,)) is None, path
+
+
+@windows_only
+def test_real_allow_and_deny_beat_the_built_in_rules():
+    roaming = Path.home() / "AppData" / "Roaming"
+    assert _check(roaming) == "home_library"
+    assert _check(roaming, allow=(roaming,)) is None
+    assert _check(roaming, allow=(roaming.parent,), deny=(roaming,)) == "denied"
+    documents = Path.home() / "Documents"
+    if documents.is_dir():
+        assert _check(documents, deny=(documents,)) == "denied"
 
 
 @windows_only
@@ -245,7 +268,7 @@ def test_real_system_folder_spellings_are_system_trees():
     program_files = os.environ["ProgramFiles"]
     if not get_short(program_files, buf, 260) or buf.value.lower() == program_files.lower():
         pytest.skip("8.3 short names are off on this volume")
-    assert _check(buf.value) == "system_tree", buf.value  # C:\PROGRA~1
+    assert _check(buf.value) == "app_tree", buf.value  # C:\PROGRA~1
 
 
 @windows_only
@@ -295,6 +318,7 @@ def test_real_junction_inside_a_root_is_refused(tmp_path):
 
 
 @windows_only
-def test_real_device_paths_are_virtual():
-    assert _check("\\\\.\\PhysicalDrive0") == "virtual_tree"
+def test_real_device_paths_are_refused():
+    assert _check("\\\\.\\PhysicalDrive0") == "device"
+    assert _check("\\\\.\\PhysicalDrive0", allow=("\\\\.\\PhysicalDrive0",)) == "device"
     assert _check("\\\\wsl$\\Ubuntu\\home") == "virtual_tree"

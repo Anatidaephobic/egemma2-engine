@@ -223,8 +223,14 @@ def build_setup_plan(
     watch_paths: Iterable[fs_guards.PathLike] | None = None,
     db_path: fs_guards.PathLike = Path.home() / ".local/share/egemma2/index_v2.db",
     task_name: str = DEFAULT_TASK_NAME,
+    rule_args: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Return the scheduled-task definition and instructions; never registers anything."""
+    """Return the scheduled-task definition and instructions; never registers anything.
+
+    `rule_args` are the folder-rule flags (--include, --include-system, --allow, --deny) to carry
+    into the scheduled command, so the task indexes what the dry run showed.
+    """
+    rule_args = [str(arg) for arg in rule_args]
     xml_path = Path(task_xml_path).expanduser().absolute()
     db = Path(db_path).expanduser().absolute()
     if watch_paths is None:
@@ -233,20 +239,21 @@ def build_setup_plan(
     # Task Scheduler does not inherit a virtualenv's PATH; pin the console script.
     found = shutil.which("egemma2")
     egemma2 = str(Path(found).absolute()) if found else str(Path(sys.executable).with_name("egemma2.exe"))
-    xml = render_task_xml(watch_args=[egemma2, "watch", "--db", str(db), "--", *roots])
+    xml = render_task_xml(watch_args=[egemma2, "watch", "--db", str(db), *rule_args, "--", *roots])
     create = subprocess.list2cmdline(["schtasks", "/Create", "/TN", task_name, "/XML", str(xml_path)])
     return {
         "task_name": task_name,
         "task_xml_path": str(xml_path),
         "watch_paths": roots,
         "db_path": str(db),
+        "rule_args": rule_args,
         "egemma2_executable": egemma2,
         "task_xml": xml,
         "instructions": [
             "Optional, for OCR of screenshots and rendered PDFs: pip install \"egemma2-engine[windows-ocr]\" "
             "and add an OCR language in Settings > Time & language > Language & region.",
             "Install ffmpeg for audio and video (for example: winget install Gyan.FFmpeg).",
-            f"Check a dry run first: {subprocess.list2cmdline([egemma2, 'watch', '--dry-run', '--db', str(db), *roots])}",
+            f"Check a dry run first: {subprocess.list2cmdline([egemma2, 'watch', '--dry-run', '--db', str(db), *rule_args, '--', *roots])}",
             f"Register the twice-daily task from a normal (not elevated) terminal: {create}",
             f"Remove it later with: schtasks /Delete /TN {task_name} /F",
         ],

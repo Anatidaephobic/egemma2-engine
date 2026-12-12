@@ -334,7 +334,10 @@ class WatchConfig:
     dim: int = 256
     max_minutes: float = 10.0  # Zero is uncapped and does not retry CPU holds.
     allow_on_battery: bool = False
-    include_system: bool = False  # Opt in to OS trees and app/framework bundles.
+    include_system: bool = False  # Alias for include=("system", "apps").
+    include: tuple[str, ...] = ()  # Skipped-by-default categories to index: "system", "apps".
+    allow: tuple[Path, ...] = ()  # Paths indexed over every built-in rule except the hard floor.
+    deny: tuple[Path, ...] = ()  # Paths never indexed. Most specific entry wins; a tie goes to deny.
     first_share_chunks: int = 25
     extraction_slow_seconds: float = 10.0
     extraction_timeout_seconds: float = 45.0
@@ -408,6 +411,7 @@ class WatchStats:
     discovery_queue_depth: int = 0
     discovery_skips: dict[str, int] = field(default_factory=dict)
     discovery_seconds: float = 0.0
+    allow_notes: list[tuple[str, str]] = field(default_factory=list)  # (--allow entry, floor reason)
 
 
 def _classify_watch_kind(path: Path) -> Optional[str]:
@@ -663,8 +667,10 @@ def preview_watch(config: WatchConfig, *, clock_fn: Callable[[], float] = time.m
     deadline = started + budget if budget else None
     policies = _watch_discovery.configured_policies(
         config.roots, config.scope, config.db_path, config.state_dir, include_system=config.include_system,
+        include=config.include, allow=config.allow, deny=config.deny,
     )
     stats = WatchStats(roots_partial=len(policies))
+    stats.allow_notes = [note for policy in policies.values() for note in policy.allow_notes]
     skips: Counter[str] = Counter()
 
     def expired() -> bool:
@@ -875,8 +881,10 @@ def run_watch_slice(
     head_limit = max(1, config.first_share_chunks)
     policies = _watch_discovery.configured_policies(
         config.roots, config.scope, config.db_path, config.state_dir, include_system=config.include_system,
+        include=config.include, allow=config.allow, deny=config.deny,
     )
     stats = WatchStats(roots_partial=len(policies))
+    stats.allow_notes = [note for policy in policies.values() for note in policy.allow_notes]
     failed: set[Path] = set()
     approved: dict[Path, DiscoveredFile] = {}
     hashes: dict[Path, str] = {}

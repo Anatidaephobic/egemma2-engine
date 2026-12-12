@@ -68,38 +68,66 @@ On Apple Silicon nothing changes: the dependency markers still install only `mlx
 
 ## Folders Watch refuses on Windows
 
-Watch decides from the path alone first (no disk access), then checks each folder's own entry. The rules live in `fs_guards.GuardTables`: `windows_tables()` builds them from the environment and the known-folder API, `posix_tables()` keeps the macOS and Linux rules exactly as they were, and `PathRules` applies either set on any machine. That is what lets `tests/test_fs_guards_windows.py` check the Windows decisions on a Mac or in Linux CI; its last seven tests run only on Windows, against the real folders.
+Watch decides from the path alone first (no disk access), then checks each folder's own entry. The rules live in `fs_guards.GuardTables`: `windows_tables()` builds them from the environment and the known-folder API, `posix_tables()` holds the macOS and Linux rules, and `PathRules` applies either set on any machine. That is what lets `tests/test_fs_guards_windows.py` check the Windows decisions on a Mac or in Linux CI; its last eight tests run only on Windows; `tests/test_fs_guards_rules.py` checks the allow, deny and `--include` precedence on both tables, against the real folders.
 
 Paths are compared the way Win32 reads them: case-folded, `/` and `\` alike, `\\?\C:\` and `\\.\C:\` read as `C:\`, `\\?\UNC\host\share` as `\\host\share`, trailing dots and spaces dropped from each name (`C:\Windows.` opens `C:\Windows`), and 8.3 short names (`C:\PROGRA~1`) expanded. A name with a colon after the drive (`file:stream`) is refused as `invalid_path`.
 
 | Folder or pattern | Reason code | Lifted by | Why |
 |---|---|---|---|
-| Any volume or share root (`C:\`, `D:\`, `\\nas\share`), the profiles folder (`C:\Users`) | `container_root` | never | Watching a whole disk or every profile is never what's meant; pick a folder inside |
-| `%SystemRoot%`, `Program Files`, `Program Files (x86)`, `ProgramData` (environment and known folders, so a moved install still counts) | `system_tree` | `--include-system` | Installed by the OS or apps, not written by you |
-| `Windows`, `Program Files`, `Program Files (x86)`, `WindowsApps`, `WpSystem`, `XboxGames` directly under any drive; any `steamapps` folder | `system_tree` | `--include-system` | Apps and games installed to a second drive; game assets would flood the index |
-| `~\AppData` (Roaming, Local, LocalLow, so also `Local\Programs` and `Local\Microsoft\WindowsApps`) | `home_library` | never | App settings, caches, browser and mail profiles. Roaming holds credentials and tokens too, so none of it is lifted |
-| Other folders in `C:\Users` (or the relocated profiles folder) | `other_home` | never | Other people's files |
+| Any volume or share root (`C:\`, `D:\`, `\\nas\share`), the profiles folder (`C:\Users`) | `container_root` | `--allow` on that root itself | Watching a whole disk or every profile is rarely what's meant; pick a folder inside |
+| `%SystemRoot%`, `ProgramData` (environment and known folders, so a moved install still counts); `Windows` directly under any drive | `system_tree` | `--include system`, `--allow` | The OS itself, not written by you |
+| `Program Files`, `Program Files (x86)` (environment and known folders); `Program Files`, `Program Files (x86)`, `WindowsApps`, `WpSystem`, `XboxGames` directly under any drive; any `steamapps` folder | `app_tree` | `--include apps`, `--allow` | Installed apps and games, also on a second drive; game assets would flood the index |
+| `~\AppData` (Roaming, Local, LocalLow, so also `Local\Programs` and `Local\Microsoft\WindowsApps`) | `home_library` | `--allow` | App settings, caches, browser and mail profiles. Roaming holds credentials and tokens, so no category lifts it; allow just the folder you mean |
+| Other folders in `C:\Users` (or the relocated profiles folder) | `other_home` | `--allow` | Other people's files |
 | `C:\Users\Public` | allowed | | Shared with every account on purpose; `Public\AppData` stays refused |
-| `C:\Users\Default` | `private_system` | never | Template for new accounts |
-| `Windows.old`, `Recovery`, `PerfLogs` under any drive | `private_system` | never | Old installs, the recovery image and OS logs |
-| `$Recycle.Bin`, `System Volume Information`, `$WINDOWS.~BT`, `$WINDOWS.~WS`, `$WinREAgent`, `$SysReset`, `$GetCurrent`, `Config.Msi`, `MSOCache`, `pagefile.sys`, `hiberfil.sys`, `swapfile.sys`, `DumpStack.log` at any depth | `private_system` | never | Recycle bins, restore points, upgrade staging and memory files. Also applied on macOS to Windows disks |
-| `\\.\…`, `\\?\Volume{…}`, `\\?\GLOBALROOT\…` (shadow copies) | `virtual_tree` | never | Raw devices or a second name for a volume already reachable by its drive letter |
-| `\\wsl$\…`, `\\wsl.localhost\…` | `virtual_tree` | never | A Linux file system behind a slow network share, with system folders these rules don't describe. Run egemma2 inside WSL for those files |
-| Symlinks and junctions, including the legacy ones (`Documents and Settings`, `~\My Documents`, `~\Application Data`) | `symlink` | never | They point at folders Watch reaches by their real path; the legacy ones loop and deny listing |
-| Cloud placeholders that aren't on this PC (OneDrive and other sync apps) | `dataless` | never | Reading one downloads it. Files kept on the device are indexed as usual |
-| A different volume mounted inside the root | `mount` | never | Choose it as its own root |
+| `C:\Users\Default` | `private_system` | `--allow` | Template for new accounts |
+| `Windows.old`, `Recovery`, `PerfLogs` under any drive | `private_system` | `--allow` | Old installs, the recovery image and OS logs |
+| `$Recycle.Bin`, `System Volume Information`, `$WINDOWS.~BT`, `$WINDOWS.~WS`, `$WinREAgent`, `$SysReset`, `$GetCurrent`, `Config.Msi`, `MSOCache`, `pagefile.sys`, `hiberfil.sys`, `swapfile.sys`, `DumpStack.log` at any depth | `private_system` | `--allow` | Recycle bins, restore points, upgrade staging and memory files. Also applied on macOS to Windows disks |
+| `\\?\Volume{…}`, `\\wsl$\…`, `\\wsl.localhost\…` | `virtual_tree` | `--allow` | A second name for a volume already reachable by its drive letter, or a Linux file system behind a slow share (run egemma2 inside WSL for those files) |
+| `\\.\…`, `\\?\GLOBALROOT\…`, named pipes | `device` | never (hard floor) | Raw devices, pipes and shadow-copy device paths, where a read can block or return a whole disk |
+| Symlinks and junctions, including the legacy ones (`Documents and Settings`, `~\My Documents`, `~\Application Data`) | `symlink` | never (hard floor) | They point at folders Watch reaches by their real path; the legacy ones loop. Allow the target instead |
+| Cloud placeholders that aren't on this PC (OneDrive and other sync apps) | `dataless` | never (hard floor) | Reading one downloads it. Files kept on the device are indexed as usual |
+| A different volume mounted inside the root | `mount` | never (hard floor) | Choose it as its own root |
 
-Shared rules apply on Windows as on macOS: `.noindex` and `CACHEDIR.TAG` markers, hidden and build folders, secrets such as `.env` and `.key`, and Watch's own database and state folders (`excluded`).
+Shared rules apply on Windows as on macOS, and `--allow` lifts them too: `.noindex` and `CACHEDIR.TAG` markers, hidden and build folders, and secrets such as `.env` and `.key`. Watch's own database and state folders (`excluded`) are on the hard floor.
 
-### Proposed override layout (not built yet)
+## Choosing what Watch indexes
 
-Today only `--include-system` exists, and it lifts `system_tree` and macOS app bundles together. Everything marked "never" above stays fixed in code, whatever the flags say, and so do your own `.noindex` markers. A proposal for the liftable rest:
+Three kinds of flag, on `egemma2 watch` and carried into the scheduled task by `watch --setup`:
 
-1. **Keep one switch, add `--exclude`.** `--include-system` as it is, plus a repeatable `--exclude PATH` that always wins. Smallest change; still all-or-nothing for installed software.
-2. **Two categories (suggested).** A repeatable `--include {system,apps}`: `system` is the OS itself (`C:\Windows`, `ProgramData`; `/System`, `/usr`, `/Library`), `apps` is installed software (`Program Files` on any drive, Store and Steam libraries; `/Applications` and `.app`/`.framework` bundles). `--include-system` stays as shorthand for both, so existing scheduled tasks keep working, and `--exclude PATH` always wins. The dry-run notice would name the flag that lifts each skip. Costs one new reason code (`app_tree`).
-3. **Per-folder allow list.** `--allow PATH` lifts the liftable rules only under that folder, for example one vendor's manuals in `Program Files`. Most precise, but harder to reason about; could follow option 2 later.
+- `--include system` and `--include apps` (repeatable) turn on a whole category that is skipped by default. `system` is the OS itself: `C:\Windows` and `ProgramData` on Windows, `/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc` on macOS. `apps` is installed software: `Program Files` on any drive, Store, Xbox and Steam folders on Windows, `/Applications` and `.app`, `.framework`, `.bundle`, `.kext`, `.pkg` bundles on macOS. `--include-system` is kept as shorthand for both, so existing scripts and scheduled tasks behave as before.
+- `--allow PATH` (repeatable) indexes that folder or file even where a built-in rule would skip it: an AppData folder, `~/Library/Mobile Documents`, a hidden folder, a `.noindex` folder, another account's shared folder, a whole drive.
+- `--deny PATH` (repeatable) never indexes that folder or file, whatever else applies.
 
-`~\AppData` is deliberately in none of these. If a specific app folder there is wanted (a notes app's vault, say), that is a case for option 3 with its own review.
+These are the only user-facing path lists. The database, its `-wal`, `-shm`, `-journal` and lock files, and the state folder that Watch passes to the guards internally are the `excluded` part of the hard floor, not a separate list you can edit.
+
+### Which rule wins
+
+1. **The hard floor.** Nothing lifts it, not even `--allow`. It holds only things that would make Watch misbehave, never privacy choices:
+   - `excluded`: Watch's own database and state. Indexing them would index Watch's own writes, every run, forever.
+   - `device`: `/dev`, `/proc`, `/sys`, `/.vol`, `\\.\…`, `\\?\GLOBALROOT\…`, pipes. A read can block forever or return a raw disk.
+   - `special`: sockets, FIFOs and device files met inside a folder, for the same reason.
+   - `symlink`: links and junctions. Following them causes loops and double indexing; allow the target instead.
+   - `dataless`: cloud placeholders. Reading one downloads it.
+   - `mount`: another volume mounted inside a root. Its identity can change under Watch; add it as its own root.
+   - `invalid_path`, `outside_root`: names that aren't a file or folder (`file:stream`, a NUL), or paths outside the roots.
+2. **Your `--allow` and `--deny` entries.** The most specific entry that covers the path decides. When an allow and a deny name the very same path, deny wins. Folders on the way down to an allowed path are opened so Watch can reach it, but nothing else in them is indexed.
+3. **The built-in rules.** `--include` lifts its category everywhere. An `--allow` entry lifts every rule that matched the allowed path or a folder above it. Rules that match something inside the allowed folder still apply: allowing `AppData` still skips a `.ssh` folder, an `id_rsa` file or a recycle bin inside it, unless you allow those too.
+
+Examples:
+
+| Flags | Result |
+|---|---|
+| `--allow %APPDATA%\Zotero` | Zotero is indexed; the rest of AppData is not. `AppData` and `Roaming` are opened only to reach it |
+| `--allow D:\Data --deny D:\Data\Raw --allow D:\Data\Raw\Keep` | `Data` indexed, `Raw` skipped, `Raw\Keep` indexed (the deepest entry wins each time) |
+| `--allow D:\Data\Shared --deny D:\Data\Shared` | Skipped: a tie goes to deny |
+| `--include apps --deny "C:\Program Files"` | Other app folders indexed, `Program Files` skipped: a deny beats a category |
+| `--allow C:\Users\Ana\.egemma2` | Still skipped (`excluded`), and Watch prints why |
+| `--allow D:\` | The whole drive is watched; built-in rules inside it (recycle bin, `System Volume Information`, hidden folders) still apply |
+
+Entries are compared the same way as the folder rules (case, `\\?\`, trailing dots and short names don't matter on Windows). An `--allow` on a link is refused as `symlink` and does not allow the folder it points to; a `--deny` on a link also skips the folder it points to, since that only ever skips more.
+
+When an `--allow` entry hits the hard floor, Watch logs it and the dry run prints a line such as `--allow C:\link can't be honoured: it is a link or junction, which Watch never follows (allow its target instead).`, and the dry-run JSON lists it under `allow_notes`. The dry-run notice for skipped categories names the flag that lifts each one (`--include system` or `--include apps`). Taking a flag away again stops new indexing there but does not remove files already indexed.
 
 ## What is verified
 

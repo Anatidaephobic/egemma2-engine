@@ -125,7 +125,7 @@ def test_windows_system_trees_from_environment() -> None:
     trees = fs_guards.windows_system_trees(env)
     fold = lambda p: ntpath.normpath(p).casefold()  # noqa: E731
     assert fold(r"C:\Windows") in trees["system"]
-    assert fold(r"C:\Program Files (x86)") in trees["system"]
+    assert fold(r"C:\Program Files (x86)") in trees["apps"]
     assert fold(r"C:\Windows.old") in trees["private"]
     assert fold("C:\\") in trees["containers"]
 

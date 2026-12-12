@@ -142,8 +142,12 @@ def build_setup_plan(
     watch_paths: Iterable[fs_guards.PathLike] = (Path.home() / "Documents",),
     db_path: fs_guards.PathLike = Path.home() / ".local/share/egemma2/index_v2.db",
     signer_cn: str = DEFAULT_SIGNER_CN,
+    rule_args: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Return setup artifacts and instructions; never build, sign, or install anything."""
+    """Return setup artifacts and instructions; never build, sign, or install anything.
+
+    `rule_args` are the folder-rule flags carried into the LaunchAgent's watch command.
+    """
     app, plist, db = map(_absolute, (app_dir, plist_path, db_path))
     helper = app / _EXECUTABLE
     roots = [str(_absolute(path)) for path in watch_paths]
@@ -151,7 +155,7 @@ def build_setup_plan(
     egemma2 = _absolute(shutil.which("egemma2") or Path.home() / ".local/bin/egemma2")
     launchd = render_launchd_plist(
         helper_executable=helper,
-        watch_args=[egemma2, "watch", "--db", db, "--", *roots],
+        watch_args=[egemma2, "watch", "--db", db, *map(str, rule_args), "--", *roots],
     )
     return {
         "app_dir": str(app),
