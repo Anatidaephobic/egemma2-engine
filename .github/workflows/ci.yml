@@ -35,13 +35,13 @@ jobs:
           - name: Linux (PyTorch CPU)
             os: ubuntu-latest
           - name: macOS (MLX, Apple Silicon)
-            os: macos-14
+            os: macos-latest
           - name: Windows (PyTorch CPU)
             os: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: |

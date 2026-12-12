@@ -210,6 +210,18 @@ class OcrChain:
 
 # --- the client --------------------------------------------------------------------
 
+def _no_screenshot_message(browser: Path, returncode: int, stderr: bytes | None) -> str:
+    """Say why the browser wrote nothing, with the last lines it printed."""
+    lines = [line.strip() for line in (stderr or b"").decode("utf-8", "replace").splitlines() if line.strip()]
+    message = f"{browser.name} produced no screenshot (exit code {returncode})"
+    if any("sandbox" in line.casefold() for line in lines):
+        message += ("; its sandbox could not start. Allow unprivileged user namespaces for it, "
+                    "or set EGEMMA2_BROWSER_NO_SANDBOX=1 on a machine you trust")
+    if lines:
+        message += ": " + " | ".join(lines[-3:])[-600:]
+    return message
+
+
 class InProcessHelperClient:
     """Drop-in for ``HelperClient``; work runs in this process.
 
@@ -405,14 +417,14 @@ class InProcessHelperClient:
                                       height=height * count, extra_args=self._browser_args())
             started = time.monotonic()
             try:
-                subprocess.run(
-                    command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                result = subprocess.run(
+                    command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                     timeout=max(timeout_sec, _BROWSER_TIMEOUT_FLOOR), check=False, creationflags=self._popen_flags(),
                 )
             except subprocess.TimeoutExpired:
                 return {"images": images, "timed_out": True}
             if not shot.is_file():
-                raise RuntimeError("browser produced no screenshot")
+                raise RuntimeError(_no_screenshot_message(browser, result.returncode, result.stderr))
             with Image.open(shot) as full:
                 full = full.convert("RGB")
                 for index in range(count):

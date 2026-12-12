@@ -23,4 +23,6 @@ def pytest_configure(config) -> None:
 
         root = Path((os.environ.get("SystemDrive") or "C:") + "\\") / "egemma2-pytest" / user_tag()
     # pytest empties basetemp at the start of each run, so use a folder only it owns.
+    # It creates only the last folder itself, so make the ones above it first.
+    root.mkdir(parents=True, exist_ok=True)
     config.option.basetemp = str(root / "basetemp")

@@ -521,3 +521,27 @@ def test_html_renders_with_a_real_browser_and_no_network(tmp_path: Path) -> None
     with Image.open(result["images"][0]) as first:
         assert first.size == (1280, 900)
         assert first.convert("RGB").getpixel((10, 10)) == (204, 0, 0)  # rendered, scripts off
+
+
+def test_a_browser_that_writes_nothing_says_why(tmp_path: Path) -> None:
+    message = portable_helper._no_screenshot_message(
+        Path("/usr/bin/google-chrome"), 133,
+        b"[1:2:ERROR:zygote_host_impl_linux.cc(127)] No usable sandbox! Update your kernel\n")
+    assert message.startswith("google-chrome produced no screenshot (exit code 133)")
+    assert "EGEMMA2_BROWSER_NO_SANDBOX=1" in message and "No usable sandbox" in message
+    assert portable_helper._no_screenshot_message(Path("chrome"), 1, None) == "chrome produced no screenshot (exit code 1)"
+
+
+@linux_only
+def test_render_html_reports_the_browsers_own_error(tmp_path: Path) -> None:
+    pytest.importorskip("pypdfium2")
+    from egemma2.linux_helper import LinuxHelperClient
+
+    fake = tmp_path / "fake-chromium"
+    fake.write_text("#!/bin/sh\necho 'cannot open display' >&2\nexit 3\n")
+    fake.chmod(0o755)
+    page = tmp_path / "page.html"
+    page.write_text("<p>hi</p>")
+    with LinuxHelperClient(ocr=lambda path, level: "", browser=fake) as helper:
+        with pytest.raises(RuntimeError, match=r"fake-chromium produced no screenshot \(exit code 3\): cannot open display"):
+            helper.render_html(page, tmp_path / "out")
