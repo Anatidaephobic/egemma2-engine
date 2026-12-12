@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import os
 import sys
@@ -191,7 +192,14 @@ class _LazyQueryEmbedder:
             self._cancel_timer_locked()
             if self._engine is not None:
                 with contextlib.redirect_stdout(sys.stderr):
-                    self._engine.unload()
+                    unload = self._engine.unload
+                    try:
+                        inspect.signature(unload).bind(keep_tokenizer=True)
+                    except (TypeError, ValueError):
+                        # Custom engine factories may still provide a no-argument unload().
+                        unload()
+                    else:
+                        unload(keep_tokenizer=True)
 
     def close(self) -> None:
         with self._lock:

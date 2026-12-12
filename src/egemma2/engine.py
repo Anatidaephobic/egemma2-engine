@@ -871,6 +871,21 @@ class EmbeddingEngine:
             elif mode != "all":
                 raise ValueError(f"Unsupported mode {mode!r}")
 
+            # Keep the temporary allocations during preprocessing load separate from MLX weights.
+            reuse_cached = self._model_path == path
+            if reuse_cached and self._tokenizer is not None:
+                tokenizer = self._tokenizer
+            else:
+                tokenizer = _load_fast_tokenizer(path)
+            if mode in ("text", "text_probe_only"):
+                processor = self._processor if reuse_cached else None
+            elif reuse_cached and self._processor is not None:
+                processor = self._processor
+                tokenizer = processor.tokenizer
+            else:
+                processor = _load_fast_processor(path, tokenizer)
+                tokenizer = processor.tokenizer
+
             if mode == "audio_only":
                 # Reuse upstream sanitization/quantization, but drop the lazy text
                 # and projection graphs before materializing any parameters.
@@ -904,20 +919,6 @@ class EmbeddingEngine:
             gc.collect()
             mx.clear_cache()
 
-            reuse_cached = self._model_path == path
-            if reuse_cached and self._tokenizer is not None:
-                tokenizer = self._tokenizer
-            else:
-                tokenizer = _load_fast_tokenizer(path)
-            if mode in ("text", "text_probe_only"):
-                processor = self._processor if reuse_cached else None
-            elif reuse_cached and self._processor is not None:
-                processor = self._processor
-                tokenizer = processor.tokenizer
-            else:
-                processor = _load_fast_processor(path, tokenizer)
-                tokenizer = processor.tokenizer
-
             self._model_path = path
             self._model = model
             self._processor = processor
@@ -941,7 +942,7 @@ class EmbeddingEngine:
             self.load(target, force_reload=True)
 
     def unload(self, *, keep_tokenizer: bool = False) -> None:
-        """Release model weights and clear MLX Metal buffer cache."""
+        """Release weights and clear the MLX cache, optionally retaining tokenizer and processor."""
         with self._lock:
             self._model = None
             self._active_mode = None

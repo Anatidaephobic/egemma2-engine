@@ -157,7 +157,7 @@ def create_app(
                     and engine.last_used_at > 0
                     and (time.monotonic() - engine.last_used_at) >= idle_timeout
                 ):
-                    engine.unload()
+                    engine.unload(keep_tokenizer=True)
 
         watcher_task = asyncio.create_task(idle_watcher()) if idle_timeout > 0 else None
         try:
@@ -201,7 +201,7 @@ def create_app(
 
     @app.post("/v1/unload")
     async def unload_model() -> dict[str, Any]:
-        engine.unload()
+        engine.unload(keep_tokenizer=True)
         return {"status": "unloaded", **engine.memory_stats()}
 
     @app.post("/v1/embeddings")
