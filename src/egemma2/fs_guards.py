@@ -815,10 +815,14 @@ class WatchEligibility:
         path = _watch_path(path)
         if ".." in path.parts or not path.is_relative_to(self.root):
             return "outside_root", None
-        if self._root_is_container and not self.rules.lift(self.root).covered:
-            return "container_root", None
         if "\0" in os.fspath(path):
             return "invalid_path", None
+        # The hard floor comes first, so a device such as \\.\PhysicalDrive0 (which Windows
+        # also parses as a bare drive root) is reported as a device, not a container.
+        if reason := self.rules.floor_reason(path):
+            return reason, None
+        if self._root_is_container and not self.rules.lift(self.root).covered:
+            return "container_root", None
         probe_iwork = probe_iwork and path != self.root and path.suffix.lower() in _iwork.EXTENSIONS
         if parent_stat is not None and path != self.root:
             return self._check_entry(

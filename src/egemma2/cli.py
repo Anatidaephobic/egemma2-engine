@@ -1036,6 +1036,37 @@ def _allow_note_lines(notes: Iterable[tuple[str, str]]) -> list[str]:
             for entry, reason in dict.fromkeys(notes)]
 
 
+def _rule_entries(roots: Sequence[Path], allow: Sequence[Path], deny: Sequence[Path]) -> list[dict[str, str]]:
+    """Each --allow/--deny entry and whether it can match anything under the watched roots."""
+    from . import fs_guards
+
+    tables = fs_guards.platform_tables()
+    folded_roots = [tables.fold(fs_guards._watch_path(root)) for root in roots]
+    entries = []
+    for flag, paths in (("allow", allow), ("deny", deny)):
+        for path in paths:
+            folded = tables.fold(fs_guards._watch_path(path))
+            if not any(folded.is_relative_to(root) or root.is_relative_to(folded) for root in folded_roots):
+                status = "outside_roots"
+            elif not os.path.lexists(path):
+                status = "missing"
+            else:
+                status = "applies"
+            entries.append({"flag": flag, "path": str(path), "status": status})
+    return entries
+
+
+_RULE_STATUS_TEXT = {
+    "applies": "",
+    "outside_roots": " (not under any watched folder, so it does nothing in this run)",
+    "missing": " (doesn't exist yet, so it matches nothing for now)",
+}
+
+
+def _rule_entry_lines(entries: Sequence[dict[str, str]]) -> list[str]:
+    return [f"--{e['flag']} {e['path']}{_RULE_STATUS_TEXT[e['status']]}" for e in entries]
+
+
 def _watch_rule_args(args: argparse.Namespace) -> list[str]:
     """The folder-rule flags, to carry into a scheduled Watch command."""
     out: list[str] = []
@@ -1120,6 +1151,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         stats = preview_watch(config)
+        rule_entries = _rule_entries(roots, config.allow, config.deny)
         if args.json:
             print(json.dumps({
                 **asdict(stats),
@@ -1137,6 +1169,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 "allow": [str(p) for p in config.allow],
                 "deny": [str(p) for p in config.deny],
                 "allow_notes": [{"path": entry, "reason": reason} for entry, reason in stats.allow_notes],
+                "rule_entries": rule_entries,
                 "files_discovered": stats.files_scanned,
                 "skipped_dataless": stats.discovery_skips.get("dataless", 0),
                 "skipped_datasets": stats.discovery_skips.get("dataset", 0),
@@ -1144,6 +1177,10 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         else:
             print(f"Dry run: {stats.files_scanned} files discovered; {discovery(stats)}, "
                   f"timed_out={stats.timed_out_slice}, skips={stats.discovery_skips}.")
+            if rule_entries:
+                print("Your folder rules:")
+                for line in _rule_entry_lines(rule_entries):
+                    print(f"  {line}")
             report_system_skips(stats)
         return 0
 

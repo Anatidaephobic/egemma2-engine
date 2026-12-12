@@ -349,6 +349,32 @@ def test_watch_rule_flags_parse_and_reach_the_dry_run(tmp_path, capsys):
         cli.build_parser().parse_args(["watch", "--include", "everything"])
 
 
+def test_watch_dry_run_lists_rules_and_flags_ones_that_match_nothing(tmp_path, capsys):
+    root = tmp_path / "Documents"
+    (root / "scratch").mkdir(parents=True)
+    (root / "scratch" / "x.md").write_text("scratch")
+    (root / "note.md").write_text("A note.")
+    elsewhere = tmp_path / "AppData" / "Roaming"
+    elsewhere.mkdir(parents=True)
+    base = ["watch", str(root), "--dry-run", "--max-minutes", "0",
+            "--db", str(tmp_path / "index.db"), "--state-dir", str(tmp_path / "state"),
+            "--allow", str(elsewhere), "--deny", str(root / "scratch"), "--deny", str(root / "later")]
+
+    assert cli.main(base) == 0
+    out = capsys.readouterr().out
+    assert "Your folder rules:" in out
+    assert f"--allow {elsewhere} (not under any watched folder" in out
+    assert f"--deny {root / 'scratch'}\n" in out
+    assert f"--deny {root / 'later'} (doesn't exist yet" in out
+
+    assert cli.main([*base, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [e["status"] for e in report["rule_entries"]] == ["outside_roots", "applies", "missing"]
+
+    assert cli.main(base[:9]) == 0
+    assert "Your folder rules" not in capsys.readouterr().out
+
+
 def test_watch_allow_on_the_floor_prints_a_note(tmp_path, capsys):
     root = tmp_path / "root"
     root.mkdir()

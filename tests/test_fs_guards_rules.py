@@ -273,3 +273,16 @@ def test_real_allowed_link_does_not_allow_its_target(tree):
     assert policy.check(tree / ".hidden")[0] == "ignored_dir"
     denied = guards.WatchEligibility(tree, home=tree.parent, deny=[link])
     assert denied.check(tree / ".hidden" / "a.md")[0] == "denied"  # a deny follows the link
+
+
+def test_real_hard_floor_comes_before_the_container_check(tmp_path):
+    # On Windows \\.\PhysicalDrive0 parses as a bare drive root; the floor must answer first.
+    root = Path("/")
+    policy = guards.WatchEligibility(root, "personal", (), (root,), home=tmp_path)
+    assert policy.check(root)[0] == "excluded"
+    rules = guards.PathRules(guards.windows_tables({}, known_folders={}), r"C:\Users\Ana")
+    assert rules.is_container(r"\\.\PhysicalDrive0")
+    assert rules.floor_reason(r"\\.\PhysicalDrive0") == "device"
+    assert rules.floor_reason(r"\\wsl$\Ubuntu\home") is None
+    assert rules.name_reason(r"\\wsl$\Ubuntu\home") == "virtual_tree"
+    assert not rules.is_container(r"\\wsl$\Ubuntu\home")

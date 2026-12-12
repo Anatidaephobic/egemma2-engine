@@ -127,7 +127,7 @@ Examples:
 
 Entries are compared the same way as the folder rules (case, `\\?\`, trailing dots and short names don't matter on Windows). An `--allow` on a link is refused as `symlink` and does not allow the folder it points to; a `--deny` on a link also skips the folder it points to, since that only ever skips more.
 
-When an `--allow` entry hits the hard floor, Watch logs it and the dry run prints a line such as `--allow C:\link can't be honoured: it is a link or junction, which Watch never follows (allow its target instead).`, and the dry-run JSON lists it under `allow_notes`. The dry-run notice for skipped categories names the flag that lifts each one (`--include system` or `--include apps`). Taking a flag away again stops new indexing there but does not remove files already indexed.
+When an `--allow` entry hits the hard floor, Watch logs it and the dry run prints a line such as `--allow C:\link can't be honoured: it is a link or junction, which Watch never follows (allow its target instead).`, and the dry-run JSON lists it under `allow_notes`. The plain-text dry run lists every `--allow` and `--deny` entry under "Your folder rules" and says which ones match nothing, because they aren't under any watched folder or don't exist yet; the JSON has the same under `rule_entries`. The dry-run notice for skipped categories names the flag that lifts each one (`--include system` or `--include apps`). Taking a flag away again stops new indexing there but does not remove files already indexed.
 
 ## What is verified
 
