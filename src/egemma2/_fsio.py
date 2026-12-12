@@ -14,6 +14,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import time
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -63,13 +64,35 @@ def lstat(path: os.PathLike[str] | str) -> os.stat_result:
     is then the real change time, not the creation time.
     """
     info = path.lstat() if isinstance(path, Path) else os.lstat(path)
+    if not isinstance(info, os.stat_result):
+        return info  # A stand-in from a caller (tests); leave it as given.
     if IS_WINDOWS and stat.S_ISDIR(info.st_mode) and not _is_link_like(info):
         try:
-            mtime_ns, ctime_ns = _handle_times_ns(os.fspath(path))
+            mtime_ns, ctime_ns = _settled_times_ns(os.fspath(path))
         except OSError:
             return info
         return _with_times(info, mtime_ns, ctime_ns)
     return info
+
+
+# NTFS stamps times from the system tick (about 15.6 ms), so a second change
+# inside the tick of the first leaves LastWriteTime and ChangeTime as they were.
+# A checkpoint taken just after a change could then miss the next one. Like
+# git's "racily clean" rule, only hand out times that are older than a couple of
+# ticks: wait out the rest, then read them again.
+_RACY_WINDOW_NS = 50_000_000
+_RACY_TRIES = 5
+
+
+def _settled_times_ns(path: str) -> tuple[int, int]:
+    times = _handle_times_ns(path)
+    for _ in range(_RACY_TRIES):
+        age = time.time_ns() - max(times)
+        if age >= _RACY_WINDOW_NS or age < -1_000_000_000:
+            break  # Settled, or set into the future by hand: not a fresh change.
+        time.sleep((_RACY_WINDOW_NS - max(age, 0)) / 1e9)
+        times = _handle_times_ns(path)
+    return times
 
 
 def _checked_dir(path: str) -> os.stat_result:

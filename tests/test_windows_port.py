@@ -326,3 +326,53 @@ def test_windows_directory_stamp_sees_a_new_entry(tmp_path: Path) -> None:
     (d / "zzz-new.txt").write_text("y")
     after = directory_stamp(_fsio.lstat(d))
     assert after[:2] == before[:2] and after != before
+
+
+def test_settled_times_wait_out_a_fresh_change(monkeypatch) -> None:
+    # A directory changed this instant on NTFS: hand out its times only once a
+    # second change could no longer share their clock tick.
+    clock = {"now": 10_000_000_000}
+    reads = []
+
+    def handle_times(path):
+        reads.append(clock["now"])
+        return clock["now"] - 1_000_000, clock["now"] - 2_000_000
+
+    monkeypatch.setattr(_fsio, "_handle_times_ns", handle_times)
+    monkeypatch.setattr(_fsio.time, "time_ns", lambda: clock["now"])
+    monkeypatch.setattr(_fsio.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + int(s * 1e9)))
+    _fsio._settled_times_ns("dir")
+    assert len(reads) == _fsio._RACY_TRIES + 1  # Each re-read saw yet another fresh change; it gives up.
+
+    reads.clear()
+    monkeypatch.setattr(_fsio, "_handle_times_ns", lambda path: (reads.append(1), (1_000, 2_000))[1])
+    assert _fsio._settled_times_ns("dir") == (1_000, 2_000)
+    assert len(reads) == 1  # Old times need no wait.
+
+
+def test_hf_hub_cache_dir_follows_huggingface_precedence(monkeypatch, tmp_path: Path) -> None:
+    from egemma2.engine_common import hf_hub_cache_dir
+
+    for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    assert hf_hub_cache_dir() == tmp_path / "home" / ".cache" / "huggingface" / "hub"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert hf_hub_cache_dir() == tmp_path / "xdg" / "huggingface" / "hub"
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    assert hf_hub_cache_dir() == tmp_path / "hf" / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    assert hf_hub_cache_dir() == tmp_path / "hub"
+
+
+def test_contexts_match_windows_separators(monkeypatch, tmp_path: Path) -> None:
+    from egemma2 import store_v2
+
+    monkeypatch.setattr(store_v2, "_PATH_SEPS", "/\\")
+    with store_v2.StoreV2(tmp_path / "v2.db") as store:
+        store.set_context("C:\\Users\\me\\notes\\", "Research notes")
+        assert store.list_contexts() == [("C:\\Users\\me\\notes", "Research notes")]
+        assert store.get_contexts_for_path("C:\\Users\\me\\notes\\sub\\a.md") == [
+            ("C:\\Users\\me\\notes", "Research notes"),
+        ]
+        assert store.get_contexts_for_path("C:\\Users\\me\\notes-old\\a.md") == []

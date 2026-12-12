@@ -162,7 +162,9 @@ def _index_stats(db_path: Path) -> Optional[dict[str, Any]]:
 
 def _cmd_info(args: argparse.Namespace) -> int:
     model_id = resolve_model_id(args.model)
-    hf_cache = Path.home() / ".cache" / "huggingface" / "hub"
+    from .engine_common import hf_hub_cache_dir
+
+    hf_cache = hf_hub_cache_dir()
     repo_slug = "models--" + model_id.replace("/", "--")
     cached_dir = hf_cache / repo_slug
     cached = cached_dir.exists()

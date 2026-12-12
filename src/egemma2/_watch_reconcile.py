@@ -115,12 +115,13 @@ def review_files(
     stale_gist: Callable[[int, Path, int], bool] | None = None,
 ) -> tuple[str, int, int, bool]:
     """Review a keyset page after moves; return cursor, deletions, GC count, and EOF."""
-    prefix = str(root).rstrip("/") + "/"
+    # Stored paths join with the native separator; the range is every path under it.
+    prefix = str(root).rstrip(os.sep) + os.sep
     rows = store._conn.execute(
         "SELECT id, path, kind, dev, CASE WHEN kind='folder' THEN json_extract(info_json, '$.watch_dev') END "
         "FROM files WHERE path>=? AND path<? AND path>? AND scope=? "
         "ORDER BY path LIMIT ?",
-        (prefix, prefix[:-1] + "0", after, scope, limit),
+        (prefix, prefix[:-1] + chr(ord(os.sep) + 1), after, scope, limit),
     ).fetchall()
     deleted = pruned = 0
     for fid, name, kind, dev, gist_device in rows:

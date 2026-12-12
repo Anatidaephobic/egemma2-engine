@@ -94,7 +94,7 @@ def test_setup_plan_is_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 _MOCK_HELPER = '''
-import json, sys
+import json, os, sys
 for line in sys.stdin:
     r = json.loads(line)
     cmd = r["cmd"]
@@ -115,7 +115,7 @@ for line in sys.stdin:
     elif cmd == "render_html":
         assert r["path"].endswith("page.html")
         assert r["max_viewports"] == 1 and r["timeout_sec"] == 1.5
-        result = {"images": [r["out_dir"] + "/viewport-1.png"], "timed_out": False}
+        result = {"images": [os.path.join(r["out_dir"], "viewport-1.png")], "timed_out": False}
     elif cmd == "pdf_page_count":
         assert r["path"].endswith("pages.pdf")
         result = {"page_count": 2}
@@ -124,7 +124,7 @@ for line in sys.stdin:
         result = {"page_number": 1, "text": "Annual report", "has_visual_layout": False}
     elif cmd == "render_pdf_page":
         assert r["path"].endswith("pages.pdf") and r["page_number"] == 2 and r["max_edge"] == 512
-        result = {"image": r["out_dir"] + "/page-2-test.png"}
+        result = {"image": os.path.join(r["out_dir"], "page-2-test.png")}
     else:
         raise AssertionError(cmd)
     print(json.dumps({"id": r["id"], "ok": True, "result": result}), flush=True)

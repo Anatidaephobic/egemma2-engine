@@ -373,3 +373,20 @@ class MultimodalItem:
         if needs_audio:
             return "audio"
         return "text"
+
+
+def hf_hub_cache_dir() -> Path:
+    """The Hugging Face hub cache, with the same precedence as ``huggingface_hub``.
+
+    HF_HUB_CACHE (or the older HUGGINGFACE_HUB_CACHE) wins, then HF_HOME/hub, then
+    XDG_CACHE_HOME/huggingface/hub, then ~/.cache/huggingface/hub.
+    """
+    for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        if os.environ.get(name):
+            return Path(os.environ[name]).expanduser()
+    if os.environ.get("HF_HOME"):
+        return Path(os.environ["HF_HOME"]).expanduser() / "hub"
+    cache_home = Path(os.environ["XDG_CACHE_HOME"]).expanduser() if os.environ.get("XDG_CACHE_HOME") else (
+        Path.home() / ".cache"
+    )
+    return cache_home / "huggingface" / "hub"

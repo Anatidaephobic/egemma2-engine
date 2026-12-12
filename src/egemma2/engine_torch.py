@@ -46,6 +46,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     _merge_modes,
     _mode_satisfies,
     format_text_with_task,
+    hf_hub_cache_dir,
     has_audio_stream,
     load_audio_input,
     load_image_input,
@@ -146,7 +147,7 @@ def resolve_local_model_path(model_id: str) -> Path:
     direct = Path(model_id).expanduser()
     if direct.exists():
         return direct.resolve()
-    hub_dir = Path(os.environ.get("HF_HUB_CACHE", Path.home() / ".cache" / "huggingface" / "hub"))
+    hub_dir = hf_hub_cache_dir()
     repo_dir = hub_dir / ("models--" + model_id.replace("/", "--"))
     ref_main = repo_dir / "refs" / "main"
     if ref_main.is_file():

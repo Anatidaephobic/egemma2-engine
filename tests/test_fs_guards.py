@@ -4,6 +4,7 @@ import builtins
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -230,7 +231,9 @@ def test_watch_eligibility_denies_home_and_system_views_without_io(tmp_path):
     home.mkdir(parents=True)
     private = (
         (homes / "Another" / "Notes", "other_home"),
-        (homes / "current" / "Notes", "other_home"),
+        # A case variant of the home is another home only where names are case-sensitive;
+        # on Windows it is the same folder.
+        *(((homes / "current" / "Notes", "other_home"),) if sys.platform != "win32" else ()),
         (home / "Library" / "Notes", "home_library"),
         (home / "Backups.backupdb" / "Notes", "backup"),
         (Path("/Volumes/.timemachine/Mac/Notes"), "backup"),

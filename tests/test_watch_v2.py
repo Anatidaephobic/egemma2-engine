@@ -23,7 +23,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from egemma2 import _fsio, _iwork, _watch_cpu, chunking_v2, fs_guards, media_v2, watch_v2
+from egemma2 import _fsio, _iwork, _watch_cpu, chunking_v2, fs_guards, media_v2, watch_v2, windows_platform
 from egemma2.macos_helper import PdfPageInfo, SystemTelemetry
 from egemma2.cli import build_parser, main
 from egemma2.server import create_app
@@ -158,7 +158,8 @@ def test_interactive_gpu_gate_waits_for_separate_process(tmp_path):
     t0 = time.monotonic()
     assert gate.yield_if_busy(0.25) is False
     assert time.monotonic() - t0 < 0.05
-    assert path.stat().st_mode & 0o777 == 0o600
+    if sys.platform != "win32":  # Windows mode bits don't show ACLs; the lock sits in a per-user folder.
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.skipif(fcntl is None, reason="checks flock calls")
@@ -199,6 +200,7 @@ def test_default_interactive_lock_path_ignores_blank_override(monkeypatch):
     assert default_path.name == f"egemma2-interactive-{_fsio.user_tag()}.lock"
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO, which Windows has no os.mkfifo for")
 def test_interactive_gpu_gate_rejects_non_file(tmp_path):
     fifo = tmp_path / "not-a-file"
     os.mkfifo(fifo)
@@ -1835,6 +1837,8 @@ def test_preview_reports_partial_skipped_and_no_argument_root_without_setup(tmp_
     docs = home / "Documents"
     docs.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    # On Windows the default root is the Documents known folder, not ~/Documents.
+    monkeypatch.setattr(windows_platform, "documents_dir", lambda: docs)
     for i in range(40):
         (docs / f"unsupported-{i}.bin").touch()
     cfg_db = tmp_path / "not-written.db"

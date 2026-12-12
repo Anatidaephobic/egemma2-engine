@@ -27,8 +27,13 @@ import numpy as np
 from . import _fsio, _iwork, _watch_cpu, _watch_discovery, _watch_reconcile, chunking_v2, fs_guards, media_v2, ranking_v2
 from ._watch_state import FileStage, QueuedFile, RootScan, WatchState
 from .engine import DEFAULT_MODEL_ID, has_audio_stream
-from .macos_helper import MAX_HTML_RENDER_BYTES, HelperClient
+from .macos_helper import MAX_HTML_RENDER_BYTES
+from .macos_helper import HelperClient as MacHelperClient
 from .windows_helper import WindowsHelperClient
+
+# The optional helper for this platform, under one name so callers and tests
+# replace a single factory.
+HelperClient = WindowsHelperClient if sys.platform == "win32" else MacHelperClient
 from .store import (
     AUDIO_EXTENSIONS,
     CODE_EXTENSIONS,
@@ -1811,9 +1816,7 @@ def run_watch_slice(
 
     with ExitStack() as stack:
         try:
-            helper = stack.enter_context(helper_client if helper_client is not None else (
-                WindowsHelperClient() if sys.platform == "win32" else HelperClient()
-            ))
+            helper = stack.enter_context(helper_client if helper_client is not None else HelperClient())
         except FileNotFoundError:
             if helper_client is not None:
                 raise
