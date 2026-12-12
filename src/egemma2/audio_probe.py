@@ -8,8 +8,12 @@ from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-import mlx.core as mx
 import numpy as np
+
+try:  # MLX on Apple Silicon; NumPy arrays (from the PyTorch backend) work everywhere.
+    import mlx.core as mx
+except ImportError:  # pragma: no cover - depends on platform
+    mx = None  # type: ignore[assignment]
 
 AudioLabel = str  # v2 uses language codes for spoken labels
 V1_CLASSES = ("en_speech", "other_speech", "non_speech")
@@ -160,12 +164,23 @@ def trim_silence_and_chunk(
     return chunks, active_seconds
 
 
+def _softmax_np(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - logits.max(axis=-1, keepdims=True)
+    exp = np.exp(shifted)
+    return (exp / exp.sum(axis=-1, keepdims=True)).astype(np.float32)
+
+
 def _stats(frames: mx.array) -> mx.array:
+    if isinstance(frames, np.ndarray):
+        frames = frames.astype(np.float32, copy=False)
+        return np.concatenate([frames.mean(axis=0), np.sqrt(frames.var(axis=0) + 1e-6)])
     return mx.concatenate([frames.mean(axis=0), mx.sqrt(frames.var(axis=0) + 1e-6)])
 
 
 def valid_frame_lengths(invalid_mask: mx.array) -> list[int]:
     """MLX marks trailing padding True (opposite the processor/PyTorch convention)."""
+    if isinstance(invalid_mask, np.ndarray):
+        return [int(n) for n in (~invalid_mask.astype(bool)).sum(axis=1)]
     return (~invalid_mask).sum(axis=1).tolist()
 
 
@@ -174,6 +189,8 @@ def pool_audio_tower_stats(
 ) -> tuple[list[Optional[np.ndarray]], list[int]]:
     """Original global pooling API, e.g. for training parity references."""
     lengths = valid_frame_lengths(invalid_mask)
+    if isinstance(audio_encodings, np.ndarray):
+        return [_stats(audio_encodings[i, :n]) if n else None for i, n in enumerate(lengths)], lengths
     pooled = [
         _stats(audio_encodings[i, :n].astype(mx.float32)) if n else None
         for i, n in enumerate(lengths)
@@ -255,7 +272,9 @@ class AudioLinearProbe:
         n = frames.shape[0]
         if n == 0:
             raise ValueError("Cannot pool a clip with no valid frames")
-        frames = frames.astype(mx.float32)
+        numpy = isinstance(frames, np.ndarray)
+        frames = frames.astype(np.float32) if numpy else frames.astype(mx.float32)
+        stack = np.stack if numpy else mx.stack
         if self.format_version == "1" or n <= SINGLE_WINDOW_MAX:
             stats = _stats(frames)[None, :]
         else:
@@ -263,7 +282,9 @@ class AudioLinearProbe:
             starts = list(range(0, tail + 1, HOP_FRAMES))
             if starts[-1] != tail:
                 starts.append(tail)
-            stats = mx.stack([_stats(frames[s:s + WINDOW_FRAMES]) for s in starts])
+            stats = stack([_stats(frames[s:s + WINDOW_FRAMES]) for s in starts])
+        if numpy:
+            return _softmax_np(stats @ self.w_eff.T + self.b_eff)
         w_t, b = self._device_head
         return mx.softmax(stats @ w_t + b, axis=-1)
 

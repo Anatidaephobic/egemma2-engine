@@ -643,3 +643,48 @@ def test_prefilter_preserves_filter_fts_and_directory_paths(tmp_path):
         assert hits[0].cov == 1.0
         assert hits[0].z == pytest.approx(15.0, abs=0.01)
         assert hits[0].z_eff - hits[0].z == pytest.approx(0.75)
+
+
+def test_small_media_bucket_is_centred_by_the_modality_gap(tmp_path) -> None:
+    # A tiny index: a few notes and two photos. Text and image vectors sit around
+    # different means (the modality gap), so a text query's cosine with the right
+    # photo is far below its cosines with unrelated notes.
+    from egemma2.ranking_v2 import estimate_cold_bucket_offsets
+
+    dim = 64
+    rng = np.random.default_rng(7)
+    text_mean, image_mean = np.eye(dim)[0], np.eye(dim)[1]
+
+    def unit(v):
+        return (v / np.linalg.norm(v)).astype(np.float32)
+
+    def residual():
+        r = rng.normal(size=dim)
+        r[:2] = 0.0
+        return r / np.linalg.norm(r)
+
+    photo_residual = residual()
+    with StoreV2(tmp_path / "v2.db") as store:
+        d = store.upsert_directory("/Users/me/Notes", "Notes")
+        samples = []
+        for i in range(8):
+            key = f"note{i}"
+            store.upsert_vector(key, unit(0.7 * text_mean + 0.7 * residual()), dtype="float32")
+            fid = store.upsert_file(dir_id=d, path=f"/Users/me/Notes/n{i}.md", dev=1, ino=i + 1, mtime=1.0,
+                                    size=10, kind="doc")
+            store.replace_file_chunks(fid, [ChunkInput(chunk_index=0, chunk_key=key, centering_bucket="text")])
+            samples.append((key, "text"))
+        for name, res in (("meadow", photo_residual), ("drawing", residual())):
+            store.upsert_vector(name, unit(0.7 * image_mean + 0.7 * res), dtype="float32")
+            fid = store.upsert_file(dir_id=d, path=f"/Users/me/Notes/{name}.jpg", dev=1, ino=100 + len(name),
+                                    mtime=1.0, size=10, kind="image")
+            store.replace_file_chunks(fid, [ChunkInput(chunk_index=0, chunk_key=name, centering_bucket="image")])
+            samples.append((name, "image"))
+
+        offsets = estimate_cold_bucket_offsets(store, samples)
+        assert set(offsets) == {"image"} and offsets["image"] < -0.2
+
+        q = unit(0.7 * text_mean + 0.45 * photo_residual + 0.3 * residual())
+        hits = search_v2(store, query_text="green hill blue sky", query_embedding=q, top_k=5)
+        assert [h.file_path for h in hits][:1] == ["/Users/me/Notes/meadow.jpg"]
+        assert "/Users/me/Notes/drawing.jpg" not in [h.file_path for h in hits]

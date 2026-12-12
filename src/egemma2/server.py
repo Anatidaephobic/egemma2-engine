@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from .engine import (
+    BACKEND,
     DEFAULT_MODEL_ID,
     NATIVE_DIM,
     EmbeddingEngine,
@@ -170,7 +171,7 @@ def create_app(
 
     app = FastAPI(
         title="egemma2-engine",
-        description="Ultralight local Apple Silicon (MLX) multimodal embeddings server powered by EmbeddingGemma 2",
+        description="Local multimodal embeddings server powered by EmbeddingGemma 2 (MLX or PyTorch backend)",
         version="0.1.0",
         lifespan=lifespan,
     )
@@ -192,7 +193,7 @@ def create_app(
                 {
                     "id": engine.model_id,
                     "object": "model",
-                    "owned_by": "local-mlx",
+                    "owned_by": f"local-{BACKEND}",
                     "capabilities": ["text", "code", "image", "audio", "video", "multimodal"],
                     "dimensions": [128, 256, 512, 768],
                 }

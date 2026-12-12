@@ -130,6 +130,7 @@ def calibrate_bucket_stats(
     min_bucket_samples: int = MIN_BUCKET_SAMPLES,
     self_match_cosine: float = SELF_MATCH_COSINE,
     min_global_std: float = MIN_GLOBAL_STD,
+    cold_bucket_offsets: Optional[dict[str, float]] = None,
 ) -> BucketCalibration:
     """Compute per-bucket means (`n_b >= 20`, excluding `c > 0.9995` and `sets_scale == 0`) + shared global std."""
     cos_arr = np.asarray(cosines, dtype=np.float64).reshape(-1)
@@ -179,6 +180,16 @@ def calibrate_bucket_stats(
         bucket: (float(np.mean(vals)) if len(vals) >= min_bucket_samples else global_mean)
         for bucket, vals in grouped.items()
     }
+    if cold_bucket_offsets:
+        # A media bucket too small to centre on itself would otherwise inherit the
+        # global mean, which the main (text) bucket dominates; cross-modal cosines
+        # sit lower, so its best matches never clear the gate. Centre it on the main
+        # bucket's mean shifted by the measured modality gap instead.
+        ref = max(bucket_counts, key=lambda b: (bucket_counts[b], b))
+        ref_mean = bucket_means[ref]
+        for bucket, offset in cold_bucket_offsets.items():
+            if bucket != ref and bucket_counts.get(bucket, 0) < min_bucket_samples:
+                bucket_means[bucket] = ref_mean + float(offset)
 
     centered_scale = np.array(
         [cos_arr[int(idx)] - bucket_means[buckets[int(idx)]] for idx in scale_indices],
@@ -196,6 +207,56 @@ def calibrate_bucket_stats(
         bucket_counts=bucket_counts,
         total_scale_rows=int(scale_indices.shape[0]),
     )
+
+
+_MEDIA_BUCKETS = frozenset({"image", "audio", "video", "composite_vision"})
+_GAP_REF_SAMPLE = 32
+_GAP_BUCKET_SAMPLE = 64
+
+
+def estimate_cold_bucket_offsets(
+    store: StoreV2,
+    samples: Sequence[tuple[str, str]],
+    *,
+    min_bucket_samples: int = MIN_BUCKET_SAMPLES,
+) -> dict[str, float]:
+    """Estimate how far below the main bucket each small media bucket's cosines sit.
+
+    Uses the stored vectors only: the mean cosine between main-bucket and media
+    vectors, minus the mean cosine among main-bucket vectors. Returns offsets for
+    media buckets with fewer than ``min_bucket_samples`` scale rows.
+    """
+    by_bucket: dict[str, list[str]] = defaultdict(list)
+    for key, bucket in samples:
+        if key not in by_bucket[bucket]:
+            by_bucket[bucket].append(key)
+    if not by_bucket:
+        return {}
+    ref = max(by_bucket, key=lambda b: (len(by_bucket[b]), b))
+    cold = [
+        b for b, keys in by_bucket.items()
+        if b != ref and b in _MEDIA_BUCKETS and 0 < len(keys) < min_bucket_samples
+    ]
+    ref_keys = by_bucket[ref][:_GAP_REF_SAMPLE]
+    if not cold or len(ref_keys) < 2:
+        return {}
+    wanted = list(ref_keys)
+    for b in cold:
+        wanted.extend(by_bucket[b][:_GAP_BUCKET_SAMPLE])
+    vectors = store.get_vectors(wanted)
+    ref_mat = np.stack([vectors[k] for k in ref_keys if k in vectors]) if ref_keys else None
+    if ref_mat is None or ref_mat.shape[0] < 2:
+        return {}
+    gram = ref_mat @ ref_mat.T
+    n = gram.shape[0]
+    ref_baseline = float((gram.sum() - np.trace(gram)) / (n * (n - 1)))
+    offsets: dict[str, float] = {}
+    for b in cold:
+        keys = [k for k in by_bucket[b][:_GAP_BUCKET_SAMPLE] if k in vectors]
+        if keys:
+            cross = ref_mat @ np.stack([vectors[k] for k in keys]).T
+            offsets[b] = float(cross.mean()) - ref_baseline
+    return offsets
 
 
 def score_z(cosine: float, bucket: str, calibration: BucketCalibration) -> float:
@@ -747,11 +808,20 @@ def search_v2(
         if packed:
             # Do not use any shortlist or backfill scores for calibration.
             sample = [(cosine_by_key[key], bucket) for key, bucket in reservoir if key in cosine_by_key]
+            offsets = estimate_cold_bucket_offsets(
+                store, [(key, bucket) for key, bucket in reservoir if key in cosine_by_key]
+            )
             calibration = calibrate_bucket_stats(
-                [cos for cos, _ in sample], [bucket for _, bucket in sample], [1] * len(sample)
+                [cos for cos, _ in sample], [bucket for _, bucket in sample], [1] * len(sample),
+                cold_bucket_offsets=offsets,
             )
         else:
-            calibration = calibrate_bucket_stats(cosines, buckets, [r.sets_scale for r in scored_rows])
+            offsets = estimate_cold_bucket_offsets(
+                store, [(r.chunk_key, r.centering_bucket) for r in scored_rows if r.sets_scale]
+            )
+            calibration = calibrate_bucket_stats(
+                cosines, buckets, [r.sets_scale for r in scored_rows], cold_bucket_offsets=offsets,
+            )
 
         for row, z in zip(scored_rows, score_z_array(cosines, buckets, calibration).tolist()):
             if packed or matches(row):

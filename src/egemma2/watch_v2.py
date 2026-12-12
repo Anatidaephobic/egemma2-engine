@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import math
 import os
 import re
 import stat
+import sys
 import threading
 import time
 from collections import Counter, defaultdict
@@ -24,10 +24,16 @@ from weakref import finalize
 
 import numpy as np
 
-from . import _iwork, _watch_cpu, _watch_discovery, _watch_reconcile, chunking_v2, fs_guards, media_v2, ranking_v2
+from . import _fsio, _iwork, _watch_cpu, _watch_discovery, _watch_reconcile, chunking_v2, fs_guards, media_v2, ranking_v2
 from ._watch_state import FileStage, QueuedFile, RootScan, WatchState
 from .engine import DEFAULT_MODEL_ID, has_audio_stream
-from .macos_helper import MAX_HTML_RENDER_BYTES, HelperClient
+from .macos_helper import MAX_HTML_RENDER_BYTES
+from .macos_helper import HelperClient as MacHelperClient
+from .windows_helper import WindowsHelperClient
+
+# The optional helper for this platform, under one name so callers and tests
+# replace a single factory.
+HelperClient = WindowsHelperClient if sys.platform == "win32" else MacHelperClient
 from .store import (
     AUDIO_EXTENSIONS,
     CODE_EXTENSIONS,
@@ -66,7 +72,7 @@ _PHASE_RESIDENT_BYTES: dict[str, int] = {
 
 def default_interactive_lock_path() -> Path:
     override = (os.environ.get("EGEMMA2_INTERACTIVE_LOCK") or "").strip()
-    return Path(override).expanduser() if override else Path(gettempdir()) / f"egemma2-interactive-{os.getuid()}.lock"
+    return Path(override).expanduser() if override else Path(gettempdir()) / f"egemma2-interactive-{_fsio.user_tag()}.lock"
 
 
 class InteractiveGPUGate:
@@ -82,15 +88,14 @@ class InteractiveGPUGate:
     def _open_lock(self, *, create: bool) -> int | None:
         # Called with the condition held. Never unlink the rendezvous inode.
         if self._fd is None and self._lock_path is not None:
-            flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
             try:
-                fd = os.open(self._lock_path, flags, 0o600)
+                fd = _fsio.open_lock_file(self._lock_path, create=create)
             except (OSError, ValueError):
                 return None
             usable = False
             try:
                 st = os.fstat(fd)
-                usable = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+                usable = stat.S_ISREG(st.st_mode) and _fsio.owned_by_current_user(st)
             except OSError:
                 pass
             finally:
@@ -113,7 +118,7 @@ class InteractiveGPUGate:
     def _unlock(self) -> None:
         if self._fd is not None:
             try:
-                fcntl.flock(self._fd, fcntl.LOCK_UN)
+                _fsio.unlock(self._fd)
             except OSError:
                 pass
             self._close_lock()
@@ -133,7 +138,7 @@ class InteractiveGPUGate:
         with self._cond:
             if self._in_flight_interactive == 0 and (fd := self._open_lock(create=True)) is not None:
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    _fsio.lock_shared(fd)
                 except OSError:
                     pass  # Interactive work must not wait or fail at the priority gate.
             self._in_flight_interactive += 1
@@ -162,7 +167,7 @@ class InteractiveGPUGate:
                     if (fd := self._open_lock(create=False)) is None:
                         return yielded
                     try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        _fsio.lock_exclusive(fd)
                     except BlockingIOError:
                         yielded = True
                     except OSError:
@@ -207,7 +212,11 @@ class PhaseEmbedder(Protocol):
 
 
 class _MLXPhaseEmbedder:
-    """Lazy Apple Silicon MLX embedder enforcing single-tower phase isolation."""
+    """Lazy embedder enforcing single-tower phase isolation.
+
+    The name is historical: it wraps whichever backend `egemma2.engine` picked
+    (MLX on Apple Silicon, PyTorch on Windows and Linux).
+    """
 
     def __init__(self, model_id: str) -> None:
         self.model_id = model_id
@@ -278,7 +287,13 @@ class _MLXPhaseEmbedder:
             if path.is_file():
                 with path.open("rb") as source:
                     probes[name] = hashlib.file_digest(source, "sha256").hexdigest()
-        return version("mlx-vlm"), probes
+        from .engine_common import BACKEND
+
+        if BACKEND == "mlx":
+            return version("mlx-vlm"), probes
+        # Vectors from different backends/precisions differ slightly, so the
+        # parity key names the backend; an index built on a Mac re-embeds here.
+        return f"torch-{version('torch')}+transformers-{version('transformers')}", probes
 
     def unload(self) -> None:
         if self._engine is not None and self._engine.is_loaded:
@@ -296,6 +311,11 @@ class _MLXPhaseEmbedder:
 
 
 def _default_apply_mlx_caps(memory_limit_bytes: int, cache_limit_bytes: int) -> None:
+    """Cap MLX unified memory per phase. PyTorch has no equivalent process-wide cap; no-op there."""
+    from .engine_common import BACKEND
+
+    if BACKEND != "mlx":
+        return
     import mlx.core as mx
 
     mx.set_memory_limit(memory_limit_bytes)
@@ -314,7 +334,10 @@ class WatchConfig:
     dim: int = 256
     max_minutes: float = 10.0  # Zero is uncapped and does not retry CPU holds.
     allow_on_battery: bool = False
-    include_system: bool = False  # Opt in to OS trees and app/framework bundles.
+    include_system: bool = False  # Alias for include=("system", "apps").
+    include: tuple[str, ...] = ()  # Skipped-by-default categories to index: "system", "apps".
+    allow: tuple[Path, ...] = ()  # Paths indexed over every built-in rule except the hard floor.
+    deny: tuple[Path, ...] = ()  # Paths never indexed. Most specific entry wins; a tie goes to deny.
     first_share_chunks: int = 25
     extraction_slow_seconds: float = 10.0
     extraction_timeout_seconds: float = 45.0
@@ -388,6 +411,7 @@ class WatchStats:
     discovery_queue_depth: int = 0
     discovery_skips: dict[str, int] = field(default_factory=dict)
     discovery_seconds: float = 0.0
+    allow_notes: list[tuple[str, str]] = field(default_factory=list)  # (--allow entry, floor reason)
 
 
 def _classify_watch_kind(path: Path) -> Optional[str]:
@@ -449,7 +473,7 @@ def _discovered_file(
         return None, 0
     directory = path.parent
     try:
-        if _watch_reconcile.directory_stamp(directory.lstat()) != job.payload["dir_stamp"]:
+        if _watch_reconcile.directory_stamp(_fsio.lstat(directory)) != job.payload["dir_stamp"]:
             return None, 0  # A newer traversal must vet this directory again.
     except OSError:
         return None, 0
@@ -461,15 +485,15 @@ def _discovered_file(
     kind = job.payload["kind"]
     if kind == "ts":
         try:
-            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            fd = _fsio.open_dir(directory)
             try:
-                current = os.fstat(fd)
+                current = _fsio.fstat_dir(fd)
                 if (_watch_reconcile.directory_stamp(current) != job.payload["dir_stamp"]
-                        or getattr(current, "st_flags", 0) & fs_guards.SF_DATALESS):
+                        or fs_guards._stat_is_dataless(current)):
                     return None, 0
                 kind = "video" if fs_guards.is_mpeg_ts_at(fd, path.name, st) else "code"
             finally:
-                os.close(fd)
+                _fsio.close_dir(fd)
         except OSError:
             return None, 0
     if kind == "image" and media_v2.is_screenshot(path):
@@ -643,8 +667,10 @@ def preview_watch(config: WatchConfig, *, clock_fn: Callable[[], float] = time.m
     deadline = started + budget if budget else None
     policies = _watch_discovery.configured_policies(
         config.roots, config.scope, config.db_path, config.state_dir, include_system=config.include_system,
+        include=config.include, allow=config.allow, deny=config.deny,
     )
     stats = WatchStats(roots_partial=len(policies))
+    stats.allow_notes = [note for policy in policies.values() for note in policy.allow_notes]
     skips: Counter[str] = Counter()
 
     def expired() -> bool:
@@ -673,6 +699,10 @@ def preview_watch(config: WatchConfig, *, clock_fn: Callable[[], float] = time.m
 
 
 def _default_telemetry() -> dict[str, Any]:
+    if sys.platform == "win32":
+        from .windows_platform import telemetry_dict
+
+        return telemetry_dict()
     return {
         "low_power": False,
         "thermal_state": "nominal",
@@ -709,16 +739,16 @@ def _file_stamp(path: Path, st: os.stat_result) -> _FileStamp:
 
 
 @contextmanager
-def _summary_directory(path: Path, stamp: list[int]) -> Iterator[int]:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def _summary_directory(path: Path, stamp: list[int]) -> Iterator[_fsio.DirRef]:
+    fd = _fsio.open_dir(path)
     try:
-        opened = os.fstat(fd)
+        opened = _fsio.fstat_dir(fd)
         if (_watch_reconcile.directory_stamp(opened) != stamp
-                or getattr(opened, "st_flags", 0) & fs_guards.SF_DATALESS):
+                or fs_guards._stat_is_dataless(opened)):
             raise OSError(f"Not the approved local directory: {path}")
         yield fd
     finally:
-        os.close(fd)
+        _fsio.close_dir(fd)
 
 
 def _read_summary(
@@ -728,11 +758,11 @@ def _read_summary(
     try:
         with _summary_directory(path.parent, directory_stamp) as parent, open(
             path, "rb", buffering=0,
-            opener=lambda _, flags: os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent),
+            opener=lambda _, flags: _fsio.open_at(parent, path.name, flags),
         ) as file:
             opened = os.fstat(file.fileno())
             if (not stat.S_ISREG(opened.st_mode) or _file_stamp(path, opened) != stamp
-                    or getattr(opened, "st_flags", 0) & fs_guards.SF_DATALESS):
+                    or fs_guards._stat_is_dataless(opened)):
                 return None
             return " ".join(file.read(limit).decode("utf-8", errors="replace").split())
     except OSError:
@@ -851,8 +881,10 @@ def run_watch_slice(
     head_limit = max(1, config.first_share_chunks)
     policies = _watch_discovery.configured_policies(
         config.roots, config.scope, config.db_path, config.state_dir, include_system=config.include_system,
+        include=config.include, allow=config.allow, deny=config.deny,
     )
     stats = WatchStats(roots_partial=len(policies))
+    stats.allow_notes = [note for policy in policies.values() for note in policy.allow_notes]
     failed: set[Path] = set()
     approved: dict[Path, DiscoveredFile] = {}
     hashes: dict[Path, str] = {}
@@ -975,7 +1007,7 @@ def run_watch_slice(
         if quarantine.is_quarantined(path, case_alias=st if synthesized_name else None):
             return None
         try:
-            if _watch_reconcile.directory_stamp(item.dir_path.lstat()) != item.directory_stamp:
+            if _watch_reconcile.directory_stamp(_fsio.lstat(item.dir_path)) != item.directory_stamp:
                 return None
         except OSError:
             return None
@@ -996,7 +1028,7 @@ def run_watch_slice(
                         name = base + ext
                         # Cheap metadata-only lookup for the common case (no sidecar).
                         try:
-                            os.stat(name, dir_fd=fd, follow_symlinks=False)
+                            _fsio.stat_at(fd, name)
                         except OSError:
                             continue
                         path = item.dir_path / name
@@ -1578,7 +1610,7 @@ def run_watch_slice(
                         return False
                     if (reason or source is None or list(_file_stamp(path, source)) != readme
                             or quarantine.is_quarantined(path)):
-                        return _watch_reconcile.directory_stamp(parent.lstat()) == stamp
+                        return _watch_reconcile.directory_stamp(_fsio.lstat(parent)) == stamp
 
                 required = 1 if readme else 4
                 for index, entry in enumerate(entries):
@@ -1594,7 +1626,7 @@ def run_watch_slice(
                         required -= 1
                         if required == 0:
                             return False
-                return _watch_reconcile.directory_stamp(parent.lstat()) == stamp
+                return _watch_reconcile.directory_stamp(_fsio.lstat(parent)) == stamp
         except OSError:
             return False
 
@@ -1808,7 +1840,7 @@ def run_watch_slice(
         db_path.parent.mkdir(parents=True, exist_ok=True)
         lock = stack.enter_context(db_path.with_name(db_path.name + ".watch.lock").open("ab"))
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _fsio.lock_exclusive(lock)
         except BlockingIOError:
             stats.held = True
             stats.hold_reason = "another Watch slice is using this index"

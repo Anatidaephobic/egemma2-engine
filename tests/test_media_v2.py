@@ -567,6 +567,7 @@ def test_sample_video_frames_closes_discarded_frames_without_closing_kept(monkey
 
 
 def test_load_image_input_closes_handles_and_preresize_matches_processor(monkeypatch, tmp_path):
+    pytest.importorskip("mlx_vlm", reason="MLX backend test")
     from types import SimpleNamespace
 
     from mlx_vlm.models.embedding_gemma2.image_processing_embedding_gemma2 import (
@@ -663,6 +664,7 @@ def _cached_snapshot_or_skip() -> Path:
 
 
 def test_fast_tokenizer_and_processor_match_upstream_pretrained():
+    pytest.importorskip("mlx_vlm", reason="MLX backend test")
     from mlx_vlm.utils import load_processor
     from transformers import AutoTokenizer
 
@@ -719,6 +721,7 @@ def test_fast_tokenizer_and_processor_match_upstream_pretrained():
 
 
 def test_preresize_through_real_processor_matches_raw_resize():
+    pytest.importorskip("mlx_vlm", reason="MLX backend test")
     from egemma2.engine import (
         EmbeddingEngine,
         _load_fast_processor,

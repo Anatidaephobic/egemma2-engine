@@ -9,7 +9,11 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
 | Path | Responsibility & Key Symbols |
 |---|---|
 | `src/egemma2/__init__.py` | Public SDK: embedding/probe APIs, legacy `VectorStore`, v0.2 `StoreV2`, `chunk_text`, `search_v2`, `WatchConfig` / `run_watch_slice`, and `Egemma2MCPServer`. |
-| `src/egemma2/engine.py` | Core Apple Silicon MLX engine: `EmbeddingEngine`, `ModalityMode`, `MultimodalItem`, `TASK_PROMPTS`, `MRL_DIMS`, `_patch_embedding_gemma2_processor`, `_TappedEncoderLayer`, `resolve_local_model_path`. |
+| `src/egemma2/engine.py` | Facade: picks the backend (`EGEMMA2_BACKEND`, else MLX on Apple Silicon, else PyTorch) and replaces itself with that module, so `egemma2.engine` imports are unchanged. |
+| `src/egemma2/engine_common.py`, `engine_base.py` | Backend-free constants, prompts, MRL, media loading, `MultimodalItem`; `EngineBase` with the shared embed/probe orchestration. |
+| `src/egemma2/engine_mlx.py` | Apple Silicon MLX engine: `EmbeddingEngine`, `ModalityMode`, `_patch_embedding_gemma2_processor`, `_TappedEncoderLayer`, `resolve_local_model_path`. |
+| `src/egemma2/engine_torch.py` | Windows/Linux PyTorch engine on transformers `EmbeddingGemma2Model` (`google/embeddinggemma-2`), with forward-hook probe taps; `EGEMMA2_DEVICE`, `EGEMMA2_DTYPE` (bf16/fp32, never fp16). |
+| `src/egemma2/_fsio.py`, `windows_platform.py`, `windows_helper.py` | Portable directory handles and locks; Windows power/idle telemetry, Documents known folder and Task Scheduler XML; in-process helper (pypdfium2, Windows OCR/RapidOCR, headless Edge). See `docs/WINDOWS_PORT.md`. |
 | `src/egemma2/audio_probe.py` | Spoken-language linear probe on `audio_tower`: `AudioLinearProbe`, `AudioProbeResult`, `trim_silence_and_chunk`, `pool_audio_tower_stats`, v3/v2/v1 asset resolution. |
 | `src/egemma2/text_probe.py` | Layer-2 written-language & role linear probes: `TextLinearProbe`, `TextProbeResult`, `build_body_token_mask`, `pool_text_windows`, `bayesian_shrink_probabilities`, `apply_social_wrapper_mask`. |
 | `src/egemma2/store.py` | Legacy SQLite index and search: `VectorStore`, `SearchHit`, `classify_file`, `discover_files`, probe metadata filters. |
@@ -31,9 +35,9 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
 
 ## 2. Critical Engineering Invariants (DO NOT REGRESS)
 
-1. **Zero PyTorch in runtime dependencies:** `pyproject.toml` must stay pure MLX (`mlx`, `mlx-vlm`, `transformers`, `numpy`). Colab trainers in `scripts/` are offline from local runtime.
+1. **Zero PyTorch on Apple Silicon:** on `darwin`/`arm64` the dependency markers in `pyproject.toml` must resolve to pure MLX (`mlx`, `mlx-vlm`, `transformers`, `numpy`). PyTorch is only for other platforms (the Windows/Linux backend). Colab trainers in `scripts/` are offline from local runtime.
 2. **Selective tower loading & memory bounds:** Preserve `ModalityMode` escalation and ensure `EmbeddingEngine.unload()` releases weights and clears the MLX cache. Background slices must use `text` → `vision` → `audio`, not `all`. The standard M1 watch fixture caps loaded active MLX memory and vision inference peak at 857 MiB; the full slice has separate ceilings of 1,150 MiB MLX peak and 1,350 MiB process RSS to account for working memory and runtime overhead.
-3. **Processor compatibility shim:** Keep `_patch_embedding_gemma2_processor()` in `src/egemma2/engine.py` (`mlx-vlm 0.8.1` + `transformers >= 5.24`) unless verified against updated dependency pins.
+3. **Processor compatibility shim:** Keep `_patch_embedding_gemma2_processor()` in `src/egemma2/engine_mlx.py` (`mlx-vlm 0.8.1` + `transformers >= 5.24`) unless verified against updated dependency pins.
 4. **Offline-first model resolution:** `resolve_local_model_path()` must check the local Hugging Face hub cache before touching the network.
 5. **Audio probe semantics (`src/egemma2/audio_probe.py`):**
    - RMS silence gate (`SILENCE_RMS_THRESHOLD = 0.003`) skips model load.
@@ -60,6 +64,10 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
 - **Full weight-free suite** (384 tests; no embedding model load):
   ```bash
   uv run pytest -q --ignore=tests/test_engine.py --ignore=tests/test_v02_mlx_e2e.py
+  ```
+- **PyTorch backend and Windows layer** (weight-free; tiny random checkpoint; Windows-only tests skip elsewhere):
+  ```bash
+  EGEMMA2_BACKEND=torch uv run pytest tests/test_engine_torch.py tests/test_windows_port.py -q
   ```
 - **Apple Silicon hardware group** (13 tests; 393 tests total with the weight-free suite). The on-AC discovery checkpoint is skipped unless `EGEMMA2_VERIFY_WATCH_CHECKPOINT=1`, so a default run reports 12 passed, 1 skipped. Run in a fresh process, with the Watch fixture first for its process RSS measurement:
   ```bash

@@ -306,6 +306,119 @@ def test_watch_dry_run_reports_system_skips_and_include_system(tmp_path, capsys)
 def test_system_skip_notice_only_names_system_reasons():
     assert cli._system_skip_notice({"dataless": 3, "package": 1}, False) is None
     assert cli._system_skip_notice({"system_tree": 2}, True) is None
-    notice = cli._system_skip_notice({"system_tree": 2, "system_package": 1, "dataless": 4}, False)
+    notice = cli._system_skip_notice({"system_tree": 2, "system_package": 1, "app_tree": 3, "dataless": 4}, False)
     assert notice is not None
-    assert "system_package=1, system_tree=2" in notice and "dataless" not in notice
+    assert "system_tree=2" in notice and "--include system" in notice
+    assert "app_tree=3, system_package=1" in notice and "--include apps" in notice
+    assert "dataless" not in notice
+
+
+def test_system_skip_notice_names_only_the_categories_still_skipped():
+    skips = {"system_tree": 2, "app_tree": 1}
+    notice = cli._system_skip_notice(skips, {"apps"})
+    assert notice is not None and "--include system" in notice and "--include apps" not in notice
+    assert cli._system_skip_notice(skips, {"system", "apps"}) is None
+
+
+def test_watch_rule_flags_parse_and_reach_the_dry_run(tmp_path, capsys):
+    root = tmp_path / "root"
+    (root / "Tool.app" / "Contents").mkdir(parents=True)
+    (root / "Tool.app" / "Contents" / "help.md").write_text("Bundled application help text.")
+    (root / ".hidden").mkdir()
+    (root / ".hidden" / "kept.md").write_text("A note in a hidden folder.")
+    (root / "drafts").mkdir()
+    (root / "drafts" / "skip.md").write_text("A draft the user keeps out.")
+    (root / "note.md").write_text("A personal note about the garden.")
+    base = ["watch", str(root), "--dry-run", "--max-minutes", "0", "--json",
+            "--db", str(tmp_path / "index.db"), "--state-dir", str(tmp_path / "state")]
+
+    assert cli.main(base) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["include"] == [] and report["allow"] == [] and report["deny"] == []
+    assert report["files_discovered"] == 2
+
+    assert cli.main([*base, "--include", "apps", "--allow", str(root / ".hidden"),
+                     "--deny", str(root / "drafts")]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["include"] == ["apps"]
+    assert report["allow"] == [str(root / ".hidden")] and report["deny"] == [str(root / "drafts")]
+    assert report["discovery_skips"].get("denied") == 1
+    assert report["files_discovered"] == 3  # note, help.md, kept.md
+
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["watch", "--include", "everything"])
+
+
+def test_watch_dry_run_lists_rules_and_flags_ones_that_match_nothing(tmp_path, capsys):
+    root = tmp_path / "Documents"
+    (root / "scratch").mkdir(parents=True)
+    (root / "scratch" / "x.md").write_text("scratch")
+    (root / "note.md").write_text("A note.")
+    elsewhere = tmp_path / "AppData" / "Roaming"
+    elsewhere.mkdir(parents=True)
+    base = ["watch", str(root), "--dry-run", "--max-minutes", "0",
+            "--db", str(tmp_path / "index.db"), "--state-dir", str(tmp_path / "state"),
+            "--allow", str(elsewhere), "--deny", str(root / "scratch"), "--deny", str(root / "later")]
+
+    assert cli.main(base) == 0
+    out = capsys.readouterr().out
+    assert "Your folder rules:" in out
+    assert f"--allow {elsewhere} (not under any watched folder" in out
+    assert f"--deny {root / 'scratch'}\n" in out
+    assert f"--deny {root / 'later'} (doesn't exist yet" in out
+
+    assert cli.main([*base, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [e["status"] for e in report["rule_entries"]] == ["outside_roots", "applies", "missing"]
+
+    assert cli.main(base[:9]) == 0
+    assert "Your folder rules" not in capsys.readouterr().out
+
+
+def test_watch_allow_on_the_floor_prints_a_note(tmp_path, capsys):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "note.md").write_text("A personal note.")
+    state = root / "state"
+    state.mkdir()
+    assert cli.main(["watch", str(root), "--dry-run", "--max-minutes", "0", "--allow", str(state),
+                     "--db", str(tmp_path / "index.db"), "--state-dir", str(state)]) == 0
+    err = capsys.readouterr().err
+    assert f"--allow {state}" in err and "can't be honoured" in err
+    assert cli.main(["watch", str(root), "--dry-run", "--json", "--max-minutes", "0", "--allow", str(state),
+                     "--db", str(tmp_path / "index.db"), "--state-dir", str(state)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["allow_notes"] == [{"path": str(state), "reason": "excluded"}]
+
+
+def test_watch_setup_carries_the_rule_flags(tmp_path, monkeypatch):
+    args = cli.build_parser().parse_args([
+        "watch", "--setup", "--include", "system", "--include-system",
+        "--allow", str(tmp_path / "a"), "--deny", str(tmp_path / "b"), str(tmp_path),
+    ])
+    assert cli._watch_rule_args(args) == [
+        "--include", "system", "--include-system",
+        "--allow", str(tmp_path / "a"), "--deny", str(tmp_path / "b"),
+    ]
+    from egemma2 import windows_platform
+
+    plan = windows_platform.build_setup_plan(
+        task_xml_path=tmp_path / "task.xml", watch_paths=[tmp_path], db_path=tmp_path / "i.db",
+        rule_args=cli._watch_rule_args(args),
+    )
+    assert "--allow" in plan["task_xml"] and "--include-system" in plan["task_xml"]
+    assert plan["task_xml"].index("--deny") < plan["task_xml"].index(" -- ")
+
+
+def test_dtype_flag_sets_the_engine_precision(monkeypatch):
+    monkeypatch.delenv("EGEMMA2_DTYPE", raising=False)
+    parser = cli.build_parser()
+    assert parser.parse_args(["search", "x", "--dtype", "fp32"]).dtype == "fp32"
+    assert parser.parse_args(["watch"]).dtype is None
+    with pytest.raises(SystemExit):
+        parser.parse_args(["search", "x", "--dtype", "fp16"])
+    args = parser.parse_args(["search", "x", "--dtype", "fp32"])
+    monkeypatch.setattr(cli, "build_parser", lambda: type("P", (), {"parse_args": lambda self, argv: args})())
+    monkeypatch.setattr(args, "func", lambda a: 0, raising=False)
+    assert cli.main(["search", "x", "--dtype", "fp32"]) == 0
+    assert cli.os.environ["EGEMMA2_DTYPE"] == "fp32"

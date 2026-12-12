@@ -18,12 +18,19 @@ from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 
+from . import _fsio
 from ._watch_reconcile import directory_stamp
-from .fs_guards import SF_DATALESS
+from .fs_guards import _stat_is_dataless
 
 _PAGE_BYTES = 4096
 _DARWIN = struct.Struct("=QQHHB")
 _LINUX = struct.Struct("=QqHB")
+# Windows has no seekable directory cookie in Python. NTFS and ReFS list a
+# directory in a stable B-tree order, so a page is an ordinal range of names
+# plus a digest that a replay must reproduce. Re-listing the prefix costs
+# O(start) per page; the larger page keeps that cheap for ordinary folders.
+_ORDINAL_PAGE_NAMES = 256
+_WINDOWS_LOCAL_FILESYSTEMS = frozenset({"NTFS", "REFS"})
 
 
 class ChangedDirectory(Exception):
@@ -113,13 +120,69 @@ def _page(fd: int, start: int) -> DirPage:
     return DirPage(names, start, end, eof, digest.hexdigest())
 
 
+def _windows_require_local_volume(path: Path) -> None:
+    """Refuse network, removable and FAT volumes, matching the macOS local-APFS gate."""
+    from ctypes import wintypes
+
+    kernel32 = ct.WinDLL("kernel32", use_last_error=True)
+    root = ct.create_unicode_buffer(1024)
+    if not kernel32.GetVolumePathNameW(wintypes.LPCWSTR(os.fspath(path)), root, len(root)):
+        raise ct.WinError(ct.get_last_error())
+    if kernel32.GetDriveTypeW(root) != 3:  # DRIVE_FIXED
+        raise OSError(errno.ENOTSUP, "Resumable Watch requires a local fixed disk on Windows")
+    fs_name = ct.create_unicode_buffer(64)
+    if not kernel32.GetVolumeInformationW(root, None, 0, None, None, None, fs_name, len(fs_name)):
+        raise ct.WinError(ct.get_last_error())
+    if fs_name.value.upper() not in _WINDOWS_LOCAL_FILESYSTEMS:
+        raise OSError(errno.ENOTSUP, "Resumable Watch requires NTFS or ReFS on Windows")
+
+
+def _ordinal_page(path: Path, start: int, max_names: int = _ORDINAL_PAGE_NAMES) -> DirPage:
+    with os.scandir(path) as entries:
+        names = [entry.name for entry in islice(entries, start, start + max_names + 1)]
+    eof = len(names) <= max_names
+    names = names[:max_names]
+    digest = hashlib.blake2b(digest_size=16)
+    for name in names:
+        digest.update(name.encode("utf-8", "surrogatepass") + b"\0")
+    return DirPage(names, start, start + len(names), eof, digest.hexdigest())
+
+
+def read_ordinal_page(
+    path: Path, stamp: list[int], start: int, proof: list | None, *,
+    check_volume=_windows_require_local_volume, max_names: int = _ORDINAL_PAGE_NAMES,
+) -> DirPage:
+    """Resumable paging by ordinal, for filesystems with a stable listing order."""
+    st = _fsio.fstat_dir(_fsio.open_dir(path)) if _fsio.IS_WINDOWS else path.lstat()
+    if directory_stamp(st) != stamp or _stat_is_dataless(st):
+        raise ChangedDirectory
+    check_volume(path)
+    if proof is not None:
+        prior = _ordinal_page(path, proof[0], max_names)
+        if prior.proof[2:] != proof[2:]:
+            raise ChangedDirectory
+        if start == proof[0]:
+            page = prior
+        elif start == proof[1] and not prior.eof:
+            page = _ordinal_page(path, prior.next, max_names)
+        else:
+            raise ChangedDirectory
+    else:
+        page = _ordinal_page(path, start, max_names)
+    if directory_stamp(_fsio.lstat(path)) != stamp:
+        raise ChangedDirectory
+    return page
+
+
 def read_page(path: Path, stamp: list[int], start: int, proof: list | None) -> DirPage:
     """Read one page, plus at most one replay to verify the saved anchor."""
+    if sys.platform == "win32":
+        return read_ordinal_page(path, stamp, start, proof)
     _, statfs, _ = _api()
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         st = os.fstat(fd)
-        if directory_stamp(st) != stamp or getattr(st, "st_flags", 0) & SF_DATALESS:
+        if directory_stamp(st) != stamp or _stat_is_dataless(st):
             raise ChangedDirectory
         if statfs is not None:
             info = _DarwinStatFS()
@@ -141,7 +204,7 @@ def read_page(path: Path, stamp: list[int], start: int, proof: list | None) -> D
                 raise ChangedDirectory
         else:
             page = _page(fd, start)
-        if directory_stamp(os.fstat(fd)) != stamp or directory_stamp(path.lstat()) != stamp:
+        if directory_stamp(os.fstat(fd)) != stamp or directory_stamp(_fsio.lstat(path)) != stamp:
             raise ChangedDirectory
         return page
     finally:
@@ -155,18 +218,18 @@ def read_uncapped_page(path: Path, stamp: list[int], start: int) -> DirPage:
     there. Replaying the prefix isn't deadline-bounded; never use it in Watch's
     scheduled slices. Memory remains bounded even if the directory is wide.
     """
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = _fsio.open_dir(path)
     try:
-        st = os.fstat(fd)
-        if directory_stamp(st) != stamp or getattr(st, "st_flags", 0) & SF_DATALESS:
+        st = _fsio.fstat_dir(fd)
+        if directory_stamp(st) != stamp or _stat_is_dataless(st):
             raise ChangedDirectory
         max_names = 128
         with os.scandir(fd) as entries:
             names = [entry.name for entry in islice(entries, start, start + max_names + 1)]
-        if directory_stamp(os.fstat(fd)) != stamp or directory_stamp(path.lstat()) != stamp:
+        if directory_stamp(_fsio.fstat_dir(fd)) != stamp or directory_stamp(_fsio.lstat(path)) != stamp:
             raise ChangedDirectory
         eof = len(names) <= max_names
         names = names[:max_names]
         return DirPage(names, start, start + len(names), eof, "")
     finally:
-        os.close(fd)
+        _fsio.close_dir(fd)

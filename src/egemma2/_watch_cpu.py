@@ -1,4 +1,4 @@
-"""Sample recent macOS CPU occupancy without relying on a particular helper build."""
+"""Sample recent CPU occupancy (macOS mach ticks, Windows GetSystemTimes)."""
 
 from __future__ import annotations
 
@@ -35,7 +35,52 @@ def _mach_cpu_api() -> tuple[ctypes.CDLL, int] | None:
         return None
 
 
+class _FILETIME(ctypes.Structure):
+    _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
+
+
+@lru_cache(maxsize=1)
+def _windows_system_times():
+    if sys.platform != "win32":
+        return None
+    try:
+        func = ctypes.WinDLL("kernel32").GetSystemTimes
+        func.argtypes = [ctypes.POINTER(_FILETIME)] * 3
+        func.restype = ctypes.c_int
+        return func
+    except (AttributeError, OSError):
+        return None
+
+
+def windows_ticks_from_filetimes(idle: int, kernel: int, user: int) -> _Ticks:
+    """Map GetSystemTimes (100 ns units, kernel includes idle) onto mach's tick order.
+
+    Milliseconds keep a 5 s window far below the sampler's 32-bit wrap check
+    even on many-core machines.
+    """
+    to_ms = 10_000
+    return (
+        (user // to_ms) & _COUNTER_MASK,
+        (max(0, kernel - idle) // to_ms) & _COUNTER_MASK,
+        (idle // to_ms) & _COUNTER_MASK,
+        0,
+    )
+
+
+def _read_windows_ticks() -> _Ticks | None:
+    func = _windows_system_times()
+    if func is None:
+        return None
+    idle, kernel, user = _FILETIME(), _FILETIME(), _FILETIME()
+    if not func(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    value = lambda ft: (ft.high << 32) | ft.low  # noqa: E731
+    return windows_ticks_from_filetimes(value(idle), value(kernel), value(user))
+
+
 def _read_host_ticks() -> _Ticks | None:
+    if sys.platform == "win32":
+        return _read_windows_ticks()
     api = _mach_cpu_api()
     if api is None:
         return None

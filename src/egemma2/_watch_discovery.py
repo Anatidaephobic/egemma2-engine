@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import _iwork, fs_guards
+from . import _fsio, _iwork, fs_guards
 from ._watch_dir import ChangedDirectory, read_page, read_uncapped_page
 from ._watch_reconcile import directory_stamp
 from ._watch_state import RootScan, WatchState
@@ -21,11 +21,15 @@ _UNAVAILABLE = {"unreadable", "missing", "mount", "dataless"}
 
 def configured_policies(
     roots: Iterable[Path | str], scope: str, db: Path, state: Path, *, include_system: bool = False,
+    include: Iterable[str] = (), allow: Iterable[Path | str] = (), deny: Iterable[Path | str] = (),
 ) -> dict[str, fs_guards.WatchEligibility]:
     associated = (db, *(db.with_name(db.name + suffix) for suffix in ("-wal", "-shm", "-journal", ".watch.lock")))
     policies = {}
     for root in roots:
-        policy = fs_guards.WatchEligibility(root, scope, associated, (state,), include_system=include_system)
+        policy = fs_guards.WatchEligibility(
+            root, scope, associated, (state,), include_system=include_system,
+            include=tuple(include), allow=tuple(allow), deny=tuple(deny),
+        )
         policies[str(policy.root)] = policy
     return policies
 
@@ -131,7 +135,7 @@ def advance(
                 continue
             if kind := classify(path):
                 files.append((str(path), {"dir_stamp": stamp, "kind": kind}))
-        if directory_stamp(directory.lstat()) != stamp:
+        if directory_stamp(_fsio.lstat(directory)) != stamp:
             raise ChangedDirectory
     except ChangedDirectory:
         state.reset_directory(scan, task)

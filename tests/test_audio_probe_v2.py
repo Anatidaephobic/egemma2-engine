@@ -1,10 +1,19 @@
 """Window pooling and gate policy tests independent of the trained weights."""
 
-import mlx.core as mx
+try:  # The probes run on MLX arrays on Apple Silicon and NumPy arrays under the PyTorch backend.
+    import mlx.core as mx
+except ImportError:
+    mx = None
 import numpy as np
 import pytest
 
 from egemma2.audio_probe import AudioLinearProbe, V2_CLASSES, V3_CLASSES, trim_silence_and_chunk
+
+ARRAY_KINDS = ["numpy"] + (["mlx"] if mx is not None else [])
+
+
+def as_array(kind, x):
+    return mx.array(x) if kind == "mlx" else x
 
 
 @pytest.fixture(scope="module")
@@ -26,7 +35,8 @@ def probe(tmp_path_factory):
 @pytest.mark.parametrize(("n", "starts"), [
     (1, [0]), (150, [0]), (151, [0, 26]), (187, [0, 62]), (200, [0, 62, 75]),
 ])
-def test_window_posteriors(probe, n, starts):
+@pytest.mark.parametrize("kind", ARRAY_KINDS)
+def test_window_posteriors(probe, n, starts, kind):
     x = np.random.default_rng(456).normal(size=(n, 1536)).astype(np.float32)
     x[:, 0] = 0
     slices = [x] if n <= 150 else [x[s:s + 125] for s in starts]
@@ -34,7 +44,7 @@ def test_window_posteriors(probe, n, starts):
     logits = stats @ probe.w_eff.T + probe.b_eff
     exp = np.exp(logits - logits.max(1, keepdims=True))
     np.testing.assert_allclose(
-        np.asarray(probe.window_probabilities(mx.array(x))),
+        np.asarray(probe.window_probabilities(as_array(kind, x))),
         exp / exp.sum(1, keepdims=True), atol=1e-6, rtol=1e-5,
     )
 

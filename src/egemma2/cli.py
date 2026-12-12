@@ -14,7 +14,7 @@ import time
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
@@ -78,13 +78,49 @@ def _add_media_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _default_watch_root() -> Path:
+    """~/Documents, or the redirected Documents known folder on Windows."""
+    from .windows_platform import documents_dir
+
+    return documents_dir()
+
+
+def _peak_fields(mem: dict[str, Any]) -> dict[str, Any]:
+    """Peak memory for JSON output; MLX keeps its historical `mlx_peak_mb` key too."""
+    peak = mem.get("peak_mb", mem.get("mlx_peak_mb"))
+    fields: dict[str, Any] = {"peak_mb": peak}
+    if "mlx_peak_mb" in mem:
+        fields["mlx_peak_mb"] = mem["mlx_peak_mb"]
+    return fields
+
+
+def _backend_label() -> str:
+    from . import engine_common
+
+    if engine_common.BACKEND == "mlx":
+        import mlx.core as mx
+
+        return f"Apple MLX ({mx.default_device()})"
+    from .engine_torch import pick_device, pick_dtype
+
+    import torch
+
+    try:
+        device = pick_device()
+        dtype = str(pick_dtype(device)).replace("torch.", "")
+    except (RuntimeError, ValueError) as exc:
+        return f"PyTorch {torch.__version__} (device error: {exc})"
+    name = torch.cuda.get_device_name(0) if device.startswith("cuda") else device
+    return f"PyTorch {torch.__version__} ({name}, {dtype})"
+
+
 def _cmd_pull(args: argparse.Namespace) -> int:
-    from mlx_vlm.utils import get_model_path
+    from .engine import resolve_local_model_path
 
     model_id = resolve_model_id(args.model)
     t0 = time.perf_counter()
     print(f"Downloading / verifying {model_id} ...", file=sys.stderr)
-    path = get_model_path(model_id)
+    path = resolve_local_model_path(model_id)
     total_bytes = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
     elapsed = time.perf_counter() - t0
     print(
@@ -125,26 +161,12 @@ def _index_stats(db_path: Path) -> Optional[dict[str, Any]]:
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
-    import mlx.core as mx
-
     model_id = resolve_model_id(args.model)
-    hf_cache = Path.home() / ".cache" / "huggingface" / "hub"
-    repo_slug = "models--" + model_id.replace("/", "--")
-    cached_dir = hf_cache / repo_slug
-    cached = cached_dir.exists()
-    cached_mb = (
-        round(
-            sum(
-                p.stat().st_size
-                for p in cached_dir.rglob("*")
-                if p.is_file() and not p.is_symlink()
-            )
-            / (1024 * 1024),
-            2,
-        )
-        if cached
-        else 0.0
-    )
+    from .engine_common import cached_model_snapshot, hf_hub_cache_dir, snapshot_size_bytes
+
+    snapshot = cached_model_snapshot(model_id)
+    cached = snapshot is not None
+    cached_mb = round(snapshot_size_bytes(snapshot) / (1024 * 1024), 2) if snapshot is not None else 0.0
 
     if args.db is None:
         index_stats = _index_stats(DEFAULT_DB_PATH.resolve())
@@ -155,14 +177,19 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
     payload = {
         "engine": "egemma2-engine",
-        "backend": f"Apple MLX ({mx.default_device()})",
+        "backend": _backend_label(),
         "platform": f"{platform.system()} {platform.machine()}",
         "ffmpeg": shutil.which("ffmpeg"),
         "default_model": model_id,
         "model_cached": cached,
         "cached_size_mb": cached_mb,
+        "hf_cache": str(hf_hub_cache_dir()),
         "model_aliases": MODEL_ALIASES,
         "mrl_dimensions": list(MRL_DIMS),
+        "modality_modes_note": (
+            "RAM figures are for the MLX 8-bit weights; the PyTorch backend uses bf16 (about 2x) on GPU "
+            "or fp32 (about 4x) on CPU."
+        ),
         "modality_modes": {
             "text_probe_only": "Early-exit L02 text classifier only (~158 MB RAM in 8-bit)",
             "text": "Text & code only (~280 MB RAM in 8-bit)",
@@ -277,7 +304,7 @@ def _cmd_embed(args: argparse.Namespace) -> int:
                         "model": engine.model_id,
                         "active_mode": engine.active_mode,
                         "elapsed_ms": elapsed_ms,
-                        "mlx_peak_mb": mem["mlx_peak_mb"],
+                        **_peak_fields(mem),
                     },
                     indent=2,
                 )
@@ -290,7 +317,7 @@ def _cmd_embed(args: argparse.Namespace) -> int:
                 "active_mode": engine.active_mode,
                 "shape": list(vecs.shape),
                 "elapsed_ms": elapsed_ms,
-                "mlx_peak_mb": mem["mlx_peak_mb"],
+                **_peak_fields(mem),
                 "norms": [round(float(np.linalg.norm(v)), 6) for v in vecs],
                 "preview_first_8": [[round(float(x), 5) for x in v[:8]] for v in vecs],
                 "items": meta_list,
@@ -498,7 +525,7 @@ def _cmd_index(args: argparse.Namespace) -> int:
             "skipped_unchanged": skipped,
             "errors": errors,
             "elapsed_seconds": elapsed,
-            "mlx_peak_mb": mem["mlx_peak_mb"],
+            **_peak_fields(mem),
             **store.stats(),
         }
         print(json.dumps(result, indent=2))
@@ -841,7 +868,7 @@ def _cmd_probe_audio(args: argparse.Namespace) -> int:
                 {
                     "model": engine.model_id,
                     "elapsed_ms": elapsed_ms,
-                    "mlx_peak_mb": mem["mlx_peak_mb"],
+                    **_peak_fields(mem),
                     "items": items,
                 },
                 indent=2,
@@ -849,7 +876,7 @@ def _cmd_probe_audio(args: argparse.Namespace) -> int:
         )
         return 0
 
-    print(f"Audio Probe ({engine.model_id}::audio_tower | {elapsed_ms} ms | peak {mem['mlx_peak_mb']} MB)\n")
+    print(f"Audio Probe ({engine.model_id}::audio_tower | {elapsed_ms} ms | peak {_peak_fields(mem)['peak_mb']} MB)\n")
     for row in items:
         gate_str = "EN_ONLY" if row["is_pure_english_speech"] else (
             "HAS_EN" if row["has_english_speech"] else "NO_EN"
@@ -913,7 +940,7 @@ def _cmd_probe_text(args: argparse.Namespace) -> int:
                     "model": engine.model_id,
                     "active_mode": mem["active_mode"],
                     "elapsed_ms": elapsed_ms,
-                    "mlx_peak_mb": mem["mlx_peak_mb"],
+                    **_peak_fields(mem),
                     "items": items,
                 },
                 indent=2,
@@ -921,7 +948,7 @@ def _cmd_probe_text(args: argparse.Namespace) -> int:
         )
         return 0
 
-    print(f"Text Probe ({engine.model_id}::L02 | {elapsed_ms} ms | peak {mem['mlx_peak_mb']} MB)\n")
+    print(f"Text Probe ({engine.model_id}::L02 | {elapsed_ms} ms | peak {_peak_fields(mem)['peak_mb']} MB)\n")
     for row in items:
         gate_str = "EN_ONLY" if row["is_pure_english_prose"] else (
             "HAS_EN" if row["has_english_prose"] else "NO_EN"
@@ -978,16 +1005,79 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return server.serve_stdio()
 
 
-def _system_skip_notice(skips: dict[str, int], include_system: bool) -> str | None:
-    """Name skipped OS trees/bundles so exclusion is never silent in human output."""
-    from .fs_guards import SYSTEM_SKIP_REASONS
+def _system_skip_notice(skips: dict[str, int], include: Iterable[str] | bool) -> str | None:
+    """Name skipped OS and app folders, and the flag that lifts each, so exclusion is never silent."""
+    from .fs_guards import INCLUDE_CATEGORIES, INCLUDE_REASONS, normalize_include
 
-    counts = {reason: skips[reason] for reason in sorted(SYSTEM_SKIP_REASONS) if skips.get(reason)}
-    if include_system or not counts:
+    chosen = normalize_include((), include_system=include) if isinstance(include, bool) else frozenset(include)
+    lines = []
+    what = {
+        "system": ("Windows and ProgramData folders" if sys.platform == "win32"
+                   else "macOS system folders (/System, /Library, /usr)"),
+        "apps": ("Program Files, Store and Steam folders" if sys.platform == "win32"
+                 else "/Applications and app/framework bundles"),
+    }
+    for category in INCLUDE_CATEGORIES:
+        if category in chosen:
+            continue
+        counts = {reason: skips[reason] for reason in sorted(INCLUDE_REASONS[category]) if skips.get(reason)}
+        if counts:
+            detail = ", ".join(f"{reason}={n}" for reason, n in counts.items())
+            lines.append(f"Skipped {what[category]} ({detail}). Pass --include {category} to index them.")
+    if not lines:
         return None
-    detail = ", ".join(f"{reason}={n}" for reason, n in counts.items())
-    return (f"Skipped system files ({detail}): macOS system folders and app/framework bundles are "
-            "excluded by default. Pass --include-system to index them.")
+    return " ".join(lines) + " --include-system lifts both."
+
+
+def _allow_note_lines(notes: Iterable[tuple[str, str]]) -> list[str]:
+    from .fs_guards import ALLOW_NOTE_TEXT
+
+    return [f"--allow {entry} can't be honoured: {ALLOW_NOTE_TEXT.get(reason, reason)}."
+            for entry, reason in dict.fromkeys(notes)]
+
+
+def _rule_entries(roots: Sequence[Path], allow: Sequence[Path], deny: Sequence[Path]) -> list[dict[str, str]]:
+    """Each --allow/--deny entry and whether it can match anything under the watched roots."""
+    from . import fs_guards
+
+    tables = fs_guards.platform_tables()
+    folded_roots = [tables.fold(fs_guards._watch_path(root)) for root in roots]
+    entries = []
+    for flag, paths in (("allow", allow), ("deny", deny)):
+        for path in paths:
+            folded = tables.fold(fs_guards._watch_path(path))
+            if not any(folded.is_relative_to(root) or root.is_relative_to(folded) for root in folded_roots):
+                status = "outside_roots"
+            elif not os.path.lexists(path):
+                status = "missing"
+            else:
+                status = "applies"
+            entries.append({"flag": flag, "path": str(path), "status": status})
+    return entries
+
+
+_RULE_STATUS_TEXT = {
+    "applies": "",
+    "outside_roots": " (not under any watched folder, so it does nothing in this run)",
+    "missing": " (doesn't exist yet, so it matches nothing for now)",
+}
+
+
+def _rule_entry_lines(entries: Sequence[dict[str, str]]) -> list[str]:
+    return [f"--{e['flag']} {e['path']}{_RULE_STATUS_TEXT[e['status']]}" for e in entries]
+
+
+def _watch_rule_args(args: argparse.Namespace) -> list[str]:
+    """The folder-rule flags, to carry into a scheduled Watch command."""
+    out: list[str] = []
+    for category in sorted(set(args.include or ())):
+        out += ["--include", category]
+    if args.include_system:
+        out.append("--include-system")
+    for flag, paths in (("--allow", args.allow), ("--deny", args.deny)):
+        for path in paths or ():
+            out += [flag, str(Path(path).expanduser().absolute())]
+    return out
 
 
 def _cmd_watch(args: argparse.Namespace) -> int:
@@ -995,14 +1085,30 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 
     from .watch_v2 import WatchConfig, preview_watch, run_watch_slice
 
-    roots = tuple(Path(p).expanduser().absolute() for p in (args.paths or [str(Path.home() / "Documents")]))
+    roots = tuple(Path(p).expanduser().absolute() for p in (args.paths or [str(_default_watch_root())]))
     db_path = Path(args.db).expanduser().resolve()
     state_dir = Path(args.state_dir).expanduser().resolve()
+
+    if args.setup and sys.platform == "win32":
+        from .windows_platform import build_setup_plan as build_windows_plan
+        from .windows_platform import write_task_xml
+
+        plan = build_windows_plan(watch_paths=list(roots), db_path=db_path, rule_args=_watch_rule_args(args))
+        if not args.dry_run:
+            # Writes the task definition only; registering it is left to the user (see instructions).
+            plan["task_xml_written"] = str(write_task_xml(plan))
+        if args.json:
+            print(json.dumps({k: v for k, v in plan.items() if k != "task_xml"}, indent=2, default=str))
+        else:
+            print(f"egemma2 scheduled task plan (dry_run={args.dry_run}): {plan['task_xml_path']}")
+            for step in plan["instructions"]:
+                print(f"  - {step}")
+        return 0
 
     if args.setup:
         from .macos_helper import build_setup_plan, compile_helper_app
 
-        plan = build_setup_plan(watch_paths=list(roots), db_path=db_path)
+        plan = build_setup_plan(watch_paths=list(roots), db_path=db_path, rule_args=_watch_rule_args(args))
         if not args.dry_run:
             compiled = compile_helper_app(Path(plan["app_dir"]))
             plan["compiled_binary"] = str(compiled)
@@ -1022,6 +1128,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         max_minutes=float(args.max_minutes),
         allow_on_battery=bool(args.on_battery),
         include_system=bool(args.include_system),
+        include=tuple(sorted(set(args.include or ()))),
+        allow=tuple(Path(p).expanduser().absolute() for p in args.allow or ()),
+        deny=tuple(Path(p).expanduser().absolute() for p in args.deny or ()),
     )
 
     def discovery(stats):
@@ -1030,12 +1139,19 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             f"queued={stats.discovery_queue_depth}, discovery={stats.discovery_seconds:.1f}s"
         )
 
+    from .fs_guards import normalize_include
+
+    included = normalize_include(config.include, include_system=config.include_system)
+
     def report_system_skips(stats) -> None:
-        if notice := _system_skip_notice(stats.discovery_skips, config.include_system):
+        for line in _allow_note_lines(stats.allow_notes):
+            print(line, file=sys.stderr)
+        if notice := _system_skip_notice(stats.discovery_skips, included):
             print(notice, file=sys.stderr)
 
     if args.dry_run:
         stats = preview_watch(config)
+        rule_entries = _rule_entries(roots, config.allow, config.deny)
         if args.json:
             print(json.dumps({
                 **asdict(stats),
@@ -1049,6 +1165,11 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 "max_minutes": config.max_minutes,
                 "allow_on_battery": config.allow_on_battery,
                 "include_system": config.include_system,
+                "include": sorted(included),
+                "allow": [str(p) for p in config.allow],
+                "deny": [str(p) for p in config.deny],
+                "allow_notes": [{"path": entry, "reason": reason} for entry, reason in stats.allow_notes],
+                "rule_entries": rule_entries,
                 "files_discovered": stats.files_scanned,
                 "skipped_dataless": stats.discovery_skips.get("dataless", 0),
                 "skipped_datasets": stats.discovery_skips.get("dataset", 0),
@@ -1056,6 +1177,10 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         else:
             print(f"Dry run: {stats.files_scanned} files discovered; {discovery(stats)}, "
                   f"timed_out={stats.timed_out_slice}, skips={stats.discovery_skips}.")
+            if rule_entries:
+                print("Your folder rules:")
+                for line in _rule_entry_lines(rule_entries):
+                    print(f"  {line}")
             report_system_skips(stats)
         return 0
 
@@ -1079,10 +1204,19 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_dtype_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--dtype", choices=("bf16", "fp32"), default=None,
+        help="PyTorch backend precision. Default: bf16 where the GPU supports it, else fp32. "
+        "fp32 uses about 35%% more GPU memory; same as EGEMMA2_DTYPE.",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="egemma2",
-        description="Ultralight local Apple Silicon (MLX) multimodal embeddings engine powered by EmbeddingGemma 2.",
+        description="Local multimodal embeddings engine powered by EmbeddingGemma 2 "
+                    "(Apple MLX on Apple Silicon, PyTorch on Windows and Linux).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1099,6 +1233,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # embed
     p_embed = sub.add_parser("embed", help="Embed text, code, images, audio, video, or interleaved inputs.")
+    _add_dtype_arg(p_embed)
     _add_common_model_args(p_embed)
     _add_media_args(p_embed)
     p_embed.add_argument("text", nargs="*", help="Text or code string(s) to embed.")
@@ -1115,6 +1250,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # similarity
     p_sim = sub.add_parser("similarity", help="Compute cross-modal cosine similarity between queries and candidates.")
+    _add_dtype_arg(p_sim)
     _add_common_model_args(p_sim)
     _add_media_args(p_sim)
     p_sim.add_argument("-q", "--query", action="append", help="Text query (repeatable).")
@@ -1132,6 +1268,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # index
     p_idx = sub.add_parser("index", help="Index local files/folders (text, code, image, audio, video) into SQLite.")
+    _add_dtype_arg(p_idx)
     _add_common_model_args(p_idx, indexing=True)
     _add_media_args(p_idx)
     p_idx.add_argument("paths", nargs="+", help="Files or directories to index (directories only with --deep).")
@@ -1147,6 +1284,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # search
     p_search = sub.add_parser("search", help="Search a local SQLite index (hybrid lexical and semantic with v0.2).")
+    _add_dtype_arg(p_search)
     _add_media_args(p_search)
     p_search.add_argument("query", nargs="*", help="Text search query.")
     p_search.add_argument("--image", default=None, help="Query by image file.")
@@ -1191,6 +1329,7 @@ def build_parser() -> argparse.ArgumentParser:
         "probe-audio",
         help="Detect spoken languages, speech and music with the bundled audio-tower probe.",
     )
+    _add_dtype_arg(p_probe)
     p_probe.add_argument("audio", nargs="+", help="Audio file path(s) or URL(s) to classify.")
     p_probe.add_argument("--model", default=DEFAULT_MODEL_ID, help=f"Model ID or alias. Default: {DEFAULT_MODEL_ID}")
     p_probe.add_argument(
@@ -1207,6 +1346,7 @@ def build_parser() -> argparse.ArgumentParser:
         "probe-text",
         help="Detect written language, code/noise, and content role with the bundled L02 text probes.",
     )
+    _add_dtype_arg(p_tprobe)
     p_tprobe.add_argument("text", nargs="*", help="Text string(s) to classify.")
     p_tprobe.add_argument("--file", action="append", help="Local text/code file path(s) to classify.")
     p_tprobe.add_argument("--model", default=DEFAULT_MODEL_ID, help=f"Model ID or alias. Default: {DEFAULT_MODEL_ID}")
@@ -1227,6 +1367,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # serve
     p_srv = sub.add_parser("serve", help="Start an on-demand OpenAI-compatible + multimodal local HTTP server.")
+    _add_dtype_arg(p_srv)
     p_srv.add_argument("--model", default=DEFAULT_MODEL_ID)
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8174)
@@ -1239,6 +1380,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # mcp
     p_mcp = sub.add_parser("mcp", help="Start a read-only stdio MCP server (search, get_context) over the v0.2 store.")
+    _add_dtype_arg(p_mcp)
     p_mcp.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     p_mcp.add_argument("--model", default=None, help="Override model ID (defaults to index metadata or default model).")
     p_mcp.add_argument("--dim", type=int, default=None, help="Override dim (defaults to index metadata or native dim).")
@@ -1248,7 +1390,8 @@ def build_parser() -> argparse.ArgumentParser:
     # watch
     default_watch_state = Path.home() / ".local" / "share" / "egemma2" / "watch_state"
     p_watch = sub.add_parser("watch", help="Run a throttled three-phase, two-pass v0.2 background indexing slice.")
-    p_watch.add_argument("paths", nargs="*", default=[str(Path.home() / "Documents")], help="Root directory/directories to scan.")
+    _add_dtype_arg(p_watch)
+    p_watch.add_argument("paths", nargs="*", default=[str(_default_watch_root())], help="Root directory/directories to scan.")
     p_watch.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     p_watch.add_argument("--state-dir", default=str(default_watch_state), help="Quarantine & extraction journal directory.")
     p_watch.add_argument("--scope", choices=["personal", "code"], default="personal", help="Indexing scope (default: personal).")
@@ -1260,11 +1403,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_watch.add_argument("--on-battery", action="store_true", help="Allow indexing while running on battery power.")
     p_watch.add_argument(
-        "--include-system", action="store_true",
-        help="Index macOS system folders (/System, /Library, /Applications, /usr, ...) and app/framework bundles, "
-             "which are skipped by default. Secrets, caches, ~/Library and device/backup trees stay excluded.",
+        "--include", action="append", choices=["system", "apps"], metavar="{system,apps}",
+        help="Index a category of folders skipped by default; repeatable. system: the OS itself "
+             "(macOS /System, /Library, /usr; Windows C:\\Windows, ProgramData). apps: installed software "
+             "(macOS /Applications and app bundles; Windows Program Files on any drive, Store and Steam folders).",
     )
-    p_watch.add_argument("--setup", action="store_true", help="Generate/compile Egemma2Helper.app and LaunchAgent setup.")
+    p_watch.add_argument(
+        "--include-system", action="store_true",
+        help="Same as --include system --include apps (kept for existing scripts and scheduled tasks).",
+    )
+    p_watch.add_argument(
+        "--allow", action="append", metavar="PATH",
+        help="Index this folder or file even where a built-in rule skips it (AppData, ~/Library, another "
+             "home, a hidden folder, a secret...). Rules that match inside it still apply. Repeatable.",
+    )
+    p_watch.add_argument(
+        "--deny", action="append", metavar="PATH",
+        help="Never index this folder or file. The most specific --allow/--deny entry wins; a tie goes to "
+             "--deny. Repeatable.",
+    )
+    p_watch.add_argument("--setup", action="store_true", help="macOS: generate/compile Egemma2Helper.app and the LaunchAgent. "
+                              "Windows: write a Task Scheduler definition and print how to register it.")
     p_watch.add_argument("--dry-run", action="store_true", help="Print plan or scan counts without mutating index or host.")
     p_watch.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_watch.set_defaults(func=_cmd_watch)
@@ -1275,6 +1434,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "dtype", None):
+        # Read by the PyTorch engine, here and in any worker it starts; MLX ignores it.
+        os.environ["EGEMMA2_DTYPE"] = args.dtype
     try:
         return int(args.func(args))
     except (ValueError, sqlite3.Error) as exc:

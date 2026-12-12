@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -125,11 +126,36 @@ def _sign_row(key: str, vec: np.ndarray) -> tuple[str, int, bytes, bytes]:
     return key, vec.size, code, priority
 
 
+# Windows paths may use either separator; POSIX names may contain a backslash.
+_PATH_SEPS = "/\\" if os.name == "nt" else "/"
+
+
 def _normalize_prefix(path_prefix: str | Path) -> str:
     raw = str(path_prefix).strip()
     if raw == "/":
         return "/"
-    return raw.rstrip("/") or "/"
+    stripped = raw.rstrip(_PATH_SEPS)
+    if os.name == "nt" and len(stripped) == 2 and stripped[1] == ":":
+        return stripped + "\\"  # Keep a drive root such as C:\ whole.
+    return stripped or "/"
+
+
+def _match_key(path: str) -> str:
+    """The form two folder prefixes are compared in: Windows ignores case and separator style."""
+    if "\\" in _PATH_SEPS:
+        return path.replace("/", "\\").casefold()
+    return path
+
+
+def _is_under_prefix(path: str, prefix: str) -> bool:
+    if prefix == "/":
+        return True
+    path, prefix = _match_key(path), _match_key(prefix)
+    if path == prefix:
+        return True
+    if prefix[-1:] in _PATH_SEPS:
+        return path.startswith(prefix)
+    return any(path.startswith(prefix + sep) for sep in _PATH_SEPS)
 
 
 class StoreV2:
@@ -436,8 +462,16 @@ class StoreV2:
     # Hierarchical folder contexts
     # ------------------------------------------------------------------
 
+    def _stored_prefix(self, prefix: str) -> str:
+        """An existing row for the same folder spelled another way (Windows case), else ``prefix``."""
+        key = _match_key(prefix)
+        for stored, _ in self.list_contexts():
+            if _match_key(stored) == key:
+                return stored
+        return prefix
+
     def set_context(self, path_prefix: str | Path, description: str) -> None:
-        prefix = _normalize_prefix(path_prefix)
+        prefix = self._stored_prefix(_normalize_prefix(path_prefix))
         self._conn.execute(
             """
             INSERT INTO contexts(path_prefix, description) VALUES (?, ?)
@@ -448,7 +482,7 @@ class StoreV2:
         self._conn.commit()
 
     def delete_context(self, path_prefix: str | Path) -> bool:
-        prefix = _normalize_prefix(path_prefix)
+        prefix = self._stored_prefix(_normalize_prefix(path_prefix))
         cur = self._conn.execute("DELETE FROM contexts WHERE path_prefix = ?", (prefix,))
         self._conn.commit()
         return cur.rowcount > 0
@@ -464,7 +498,7 @@ class StoreV2:
         norm = _normalize_prefix(path)
         matches: list[tuple[str, str]] = []
         for prefix, desc in self.list_contexts():
-            if prefix == "/" or norm == prefix or norm.startswith(prefix + "/"):
+            if _is_under_prefix(norm, prefix):
                 matches.append((prefix, desc))
         return matches
 
@@ -916,6 +950,16 @@ class StoreV2:
                     f"SELECT chunk_key, dim, dtype, embedding FROM vectors WHERE chunk_key IN ({binds})",
                     keys,
                 ).fetchall()
+
+    def get_vectors(self, chunk_keys: Sequence[str]) -> dict[str, np.ndarray]:
+        """Return the stored unit vectors for the given keys, as float32."""
+        out: dict[str, np.ndarray] = {}
+        for batch in self._vector_scan_batches(_SQL_KEY_BATCH_SIZE, chunk_keys):
+            for key, _dim, dtype, blob in batch:
+                out[key] = np.frombuffer(blob, dtype=np.float16 if dtype == "float16" else np.float32).astype(
+                    np.float32
+                )
+        return out
 
     def scan_float16_blocked(
         self,

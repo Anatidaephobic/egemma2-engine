@@ -9,7 +9,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from .fs_guards import SF_DATALESS
+from . import _fsio
+from .fs_guards import _stat_is_dataless
 from .store_v2 import StoreV2
 
 
@@ -69,14 +70,14 @@ def _confirmed_missing(path: Path, root: Path, coverage: _Coverage, indexed_devi
         return False  # An unmounted volume may expose an ordinary directory at the mount point.
     for name in path.relative_to(root).parts:
         if (not stat.S_ISDIR(st.st_mode) or st.st_dev != device
-                or getattr(st, "st_flags", 0) & SF_DATALESS):
+                or _stat_is_dataless(st)):
             return False
         child = current / name
         try:
             st = child.lstat()
         except FileNotFoundError:
             try:
-                return covered[1].get("stamp") == directory_stamp(current.lstat())
+                return covered[1].get("stamp") == directory_stamp(_fsio.lstat(current))
             except OSError:
                 return False
         except OSError:
@@ -114,12 +115,13 @@ def review_files(
     stale_gist: Callable[[int, Path, int], bool] | None = None,
 ) -> tuple[str, int, int, bool]:
     """Review a keyset page after moves; return cursor, deletions, GC count, and EOF."""
-    prefix = str(root).rstrip("/") + "/"
+    # Stored paths join with the native separator; the range is every path under it.
+    prefix = str(root).rstrip(os.sep) + os.sep
     rows = store._conn.execute(
         "SELECT id, path, kind, dev, CASE WHEN kind='folder' THEN json_extract(info_json, '$.watch_dev') END "
         "FROM files WHERE path>=? AND path<? AND path>? AND scope=? "
         "ORDER BY path LIMIT ?",
-        (prefix, prefix[:-1] + "0", after, scope, limit),
+        (prefix, prefix[:-1] + chr(ord(os.sep) + 1), after, scope, limit),
     ).fetchall()
     deleted = pruned = 0
     for fid, name, kind, dev, gist_device in rows:
