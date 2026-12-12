@@ -49,6 +49,7 @@ On Apple Silicon nothing changes: the dependency markers still install only `mlx
 | MLX / mlx-vlm 8-bit | PyTorch + transformers, bf16 on CUDA/XPU, fp32 on CPU |
 | `/`-joined path prefixes (folder contexts, reconcile ranges) | Native separator: contexts match `\` or `/`, and the reconcile range uses `os.sep` |
 | Hugging Face cache at `~/.cache/huggingface/hub` | `engine_common.hf_hub_cache_dir()`: HF_HUB_CACHE, then HF_HOME/hub, then the default, as `huggingface_hub` does |
+| bf16 wherever `torch.cuda.is_bf16_supported()` | bf16 only on compute 8.0+ (Ampere or newer); Turing and older CUDA cards, such as the RTX 2060 SUPER, run fp32, since their bf16 is emulated. `EGEMMA2_DTYPE` still overrides |
 | `flock`, `openat`-style directory handles | `LockFileEx`; path-based directory references that refuse reparse points (`_fsio.py`) |
 | Directory change stamps from `stat` | Live LastWriteTime and ChangeTime read from a directory handle (`_fsio.lstat`), because a by-name stat can return the parent index's lazily updated copy. NTFS stamps times from the ~15.6 ms system tick, so `_fsio.lstat` only returns directory times at least 50 ms old (it waits out the rest), like git's racily-clean rule; a change just after a checkpoint then always moves the stamp |
 | APFS directory cookies for resumable discovery | Ordinal paging on local NTFS/ReFS; other filesystems are reported as partial, as on macOS |
@@ -107,3 +108,14 @@ For parity, embed the same few texts, images and audio clips on the Mac and on W
 - An ONNX Runtime backend (`onnx-community/embeddinggemma-2-ONNX`, q8) for machines without an NVIDIA GPU.
 - Live change notifications (`ReadDirectoryChangesW` / USN journal). Watch stays a scheduled, resumable scanner, as on macOS.
 - An installer or a PowerToys Command Palette extension as a search front end.
+
+## Search in small indexes
+
+Scores are centred per bucket (text, image, audio, ...) once a bucket has 20
+samples. A smaller media bucket used to fall back to the global mean, which text
+dominates, and text-to-image cosines sit well below text-to-text ones, so even a
+good photo match missed the gate in a new or mostly-text index. Such a bucket is
+now centred on the main bucket's mean plus the modality gap measured from the
+stored vectors (`ranking_v2.estimate_cold_bucket_offsets`). Buckets with 20 or
+more samples, and text search, are unchanged. This affects every platform, not
+only Windows.

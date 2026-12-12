@@ -162,25 +162,11 @@ def _index_stats(db_path: Path) -> Optional[dict[str, Any]]:
 
 def _cmd_info(args: argparse.Namespace) -> int:
     model_id = resolve_model_id(args.model)
-    from .engine_common import hf_hub_cache_dir
+    from .engine_common import cached_model_snapshot, hf_hub_cache_dir, snapshot_size_bytes
 
-    hf_cache = hf_hub_cache_dir()
-    repo_slug = "models--" + model_id.replace("/", "--")
-    cached_dir = hf_cache / repo_slug
-    cached = cached_dir.exists()
-    cached_mb = (
-        round(
-            sum(
-                p.stat().st_size
-                for p in cached_dir.rglob("*")
-                if p.is_file() and not p.is_symlink()
-            )
-            / (1024 * 1024),
-            2,
-        )
-        if cached
-        else 0.0
-    )
+    snapshot = cached_model_snapshot(model_id)
+    cached = snapshot is not None
+    cached_mb = round(snapshot_size_bytes(snapshot) / (1024 * 1024), 2) if snapshot is not None else 0.0
 
     if args.db is None:
         index_stats = _index_stats(DEFAULT_DB_PATH.resolve())
@@ -197,6 +183,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         "default_model": model_id,
         "model_cached": cached,
         "cached_size_mb": cached_mb,
+        "hf_cache": str(hf_hub_cache_dir()),
         "model_aliases": MODEL_ALIASES,
         "mrl_dimensions": list(MRL_DIMS),
         "modality_modes_note": (

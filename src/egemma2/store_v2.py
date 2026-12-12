@@ -933,6 +933,16 @@ class StoreV2:
                     keys,
                 ).fetchall()
 
+    def get_vectors(self, chunk_keys: Sequence[str]) -> dict[str, np.ndarray]:
+        """Return the stored unit vectors for the given keys, as float32."""
+        out: dict[str, np.ndarray] = {}
+        for batch in self._vector_scan_batches(_SQL_KEY_BATCH_SIZE, chunk_keys):
+            for key, _dim, dtype, blob in batch:
+                out[key] = np.frombuffer(blob, dtype=np.float16 if dtype == "float16" else np.float32).astype(
+                    np.float32
+                )
+        return out
+
     def scan_float16_blocked(
         self,
         query_embedding: np.ndarray,

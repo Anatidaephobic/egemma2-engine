@@ -57,6 +57,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     _merge_modes,
     _mode_satisfies,
     format_text_with_task,
+    cached_model_snapshot,
     hf_hub_cache_dir,
     has_audio_stream,
     load_audio_input,
@@ -227,14 +228,9 @@ def resolve_local_model_path(model_id: str) -> Path:
         return direct.resolve()
 
     # Fast, silent lookup in standard HF hub cache to avoid redundant progress-bar chatter
-    hub_dir = hf_hub_cache_dir()
-    repo_dir = hub_dir / ("models--" + model_id.replace("/", "--"))
-    ref_main = repo_dir / "refs" / "main"
-    if ref_main.is_file():
-        rev = ref_main.read_text(encoding="utf-8").strip()
-        snap = repo_dir / "snapshots" / rev
-        if (snap / "config.json").exists() and any(snap.glob("*.safetensors")):
-            return snap
+    snap = cached_model_snapshot(model_id)
+    if snap is not None:
+        return snap
 
     from mlx_vlm.utils import get_model_path
 

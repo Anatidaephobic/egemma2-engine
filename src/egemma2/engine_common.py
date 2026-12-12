@@ -390,3 +390,41 @@ def hf_hub_cache_dir() -> Path:
         Path.home() / ".cache"
     )
     return cache_home / "huggingface" / "hub"
+
+
+def cached_model_snapshot(model_id: str) -> Optional[Path]:
+    """The cached snapshot for ``model_id`` if its config and weights are present, else None."""
+    repo_dir = hf_hub_cache_dir() / ("models--" + model_id.replace("/", "--"))
+    ref_main = repo_dir / "refs" / "main"
+    try:
+        if not ref_main.is_file():
+            return None
+        snap = repo_dir / "snapshots" / ref_main.read_text(encoding="utf-8").strip()
+        if (snap / "config.json").exists() and any(snap.glob("*.safetensors")):
+            return snap
+    except OSError:
+        return None
+    return None
+
+
+def snapshot_size_bytes(snapshot: Path) -> int:
+    """Bytes behind a snapshot's files, following the cache's links to its blobs.
+
+    The hub cache keeps the data in blobs and links to it from the snapshot, or on
+    Windows without symlink rights stores the files in the snapshot itself.
+    """
+    seen: set[tuple[int, int]] = set()
+    total = 0
+    for path in snapshot.rglob("*"):
+        try:
+            st = path.stat()  # Follows a link to its blob.
+        except OSError:
+            continue
+        if not path.is_file():
+            continue
+        ident = (st.st_dev, st.st_ino)
+        if st.st_ino and ident in seen:
+            continue
+        seen.add(ident)
+        total += st.st_size
+    return total

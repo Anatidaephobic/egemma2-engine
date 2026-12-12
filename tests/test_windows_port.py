@@ -376,3 +376,39 @@ def test_contexts_match_windows_separators(monkeypatch, tmp_path: Path) -> None:
             ("C:\\Users\\me\\notes", "Research notes"),
         ]
         assert store.get_contexts_for_path("C:\\Users\\me\\notes-old\\a.md") == []
+
+
+def test_cached_snapshot_needs_weights_and_size_follows_links(monkeypatch, tmp_path: Path) -> None:
+    from egemma2.engine_common import cached_model_snapshot, snapshot_size_bytes
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    repo = tmp_path / "hub" / "models--org--model"
+    (repo / "refs").mkdir(parents=True)
+    (repo / "refs" / "main").write_text("abc\n", encoding="utf-8")
+    snap = repo / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}", encoding="utf-8")
+    assert cached_model_snapshot("org/model") is None  # Config alone is not a downloaded model.
+
+    blobs = repo / "blobs"
+    blobs.mkdir()
+    (blobs / "weights").write_bytes(b"x" * 4096)
+    try:
+        (snap / "model.safetensors").symlink_to(blobs / "weights")
+    except OSError:  # Windows without symlink rights stores the file in the snapshot.
+        (snap / "model.safetensors").write_bytes(b"x" * 4096)
+    assert cached_model_snapshot("org/model") == snap
+    assert snapshot_size_bytes(snap) == 4096 + 2
+
+
+def test_cuda_bf16_only_on_cards_with_native_support() -> None:
+    from egemma2 import engine_torch
+
+    def fake(major):
+        return SimpleNamespace(
+            device=lambda d: d,
+            cuda=SimpleNamespace(is_bf16_supported=lambda: True, get_device_capability=lambda d: (major, 5)),
+        )
+
+    assert engine_torch._cuda_has_native_bf16(fake(7), "cuda") is False  # Turing, e.g. RTX 2060 SUPER
+    assert engine_torch._cuda_has_native_bf16(fake(8), "cuda") is True

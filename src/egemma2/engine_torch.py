@@ -46,6 +46,7 @@ from .engine_common import (  # noqa: F401  (re-exported for callers and tests)
     _merge_modes,
     _mode_satisfies,
     format_text_with_task,
+    cached_model_snapshot,
     hf_hub_cache_dir,
     has_audio_stream,
     load_audio_input,
@@ -125,6 +126,21 @@ def pick_device(env: Optional[str] = None) -> str:
     return "cpu"
 
 
+def _cuda_has_native_bf16(torch: Any, device: str) -> bool:
+    """bf16 only on Ampere (compute 8.0) or newer.
+
+    ``torch.cuda.is_bf16_supported()`` also says yes on Turing and older cards,
+    where bf16 is emulated: slower than fp32 and rounded at every step.
+    """
+    try:
+        if not torch.cuda.is_bf16_supported():
+            return False
+        major, _minor = torch.cuda.get_device_capability(torch.device(device))
+    except (AssertionError, RuntimeError, ValueError):
+        return False
+    return major >= 8
+
+
 def pick_dtype(device: str, env: Optional[str] = None) -> Any:
     """bf16 where the accelerator supports it, otherwise fp32. Never fp16."""
     torch = _torch()
@@ -135,7 +151,7 @@ def pick_dtype(device: str, env: Optional[str] = None) -> Any:
         return torch.float32
     if choice:
         raise ValueError(f"EGEMMA2_DTYPE must be 'bf16' or 'fp32', got {choice!r} (fp16 overflows Gemma)")
-    if device.startswith("cuda") and torch.cuda.is_bf16_supported():
+    if device.startswith("cuda") and _cuda_has_native_bf16(torch, device):
         return torch.bfloat16
     if device.startswith("xpu"):
         return torch.bfloat16
@@ -147,13 +163,9 @@ def resolve_local_model_path(model_id: str) -> Path:
     direct = Path(model_id).expanduser()
     if direct.exists():
         return direct.resolve()
-    hub_dir = hf_hub_cache_dir()
-    repo_dir = hub_dir / ("models--" + model_id.replace("/", "--"))
-    ref_main = repo_dir / "refs" / "main"
-    if ref_main.is_file():
-        snap = repo_dir / "snapshots" / ref_main.read_text(encoding="utf-8").strip()
-        if (snap / "config.json").exists() and any(snap.glob("*.safetensors")):
-            return snap
+    snap = cached_model_snapshot(model_id)
+    if snap is not None:
+        return snap
 
     from huggingface_hub import snapshot_download
 
