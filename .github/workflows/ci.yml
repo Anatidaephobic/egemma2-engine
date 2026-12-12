@@ -1,0 +1,83 @@
+name: CI
+
+# Weight-free tests on Linux, Apple Silicon macOS and Windows. Nothing here downloads
+# EmbeddingGemma 2: tests that need the real weights carry the `weights` marker and
+# are deselected, and the Hugging Face hub is forced offline.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  PYTHONUTF8: "1"
+  UV_PYTHON: "3.13"
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (PyTorch CPU)
+            os: ubuntu-latest
+          - name: macOS (MLX, Apple Silicon)
+            os: macos-latest
+          - name: Windows (PyTorch CPU)
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+
+      - name: Install OCR and ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr ffmpeg
+          # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox needs unless
+          # the browser has its own AppArmor profile, which the image's Chromium lacks. Lift the
+          # block on this throwaway VM so the HTML test runs with the sandbox on.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # A fresh runner's first headless browser start builds its font cache and can take
+          # over 30 seconds, longer than the HTML render allows. Do that start here, once.
+          browser="$(command -v chromium || command -v google-chrome || true)"
+          if [ -n "$browser" ]; then
+            timeout 120 "$browser" --headless=new --disable-gpu --screenshot=/tmp/warm-up.png about:blank >/dev/null 2>&1 || true
+          fi
+
+      # The locked Linux torch wheel bundles CUDA (several GB). CI has no GPU, so install
+      # the CPU build from the PyTorch index instead; everything else resolves as usual.
+      - name: Install (Linux, CPU torch)
+        if: runner.os == 'Linux'
+        run: |
+          uv venv
+          uv pip install --torch-backend=cpu -e . --group dev
+
+      - name: Install (macOS and Windows, from uv.lock)
+        if: runner.os != 'Linux'
+        run: uv sync --locked
+
+      - name: Show environment
+        run: uv run --no-sync egemma2 info
+
+      - name: Test (weight-free)
+        run: uv run --no-sync pytest -q -m "not weights" -rs

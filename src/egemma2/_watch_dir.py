@@ -78,6 +78,65 @@ def _api():
     raise OSError(errno.ENOTSUP, "No resumable directory backend")
 
 
+def _linux_at_end(fd: int, read, end: int) -> bool:
+    """Whether a getdents64 position is the end of the listing, without consuming entries.
+
+    Darwin reports end-of-directory with the page, but getdents64 only says so
+    with an empty read. A one-byte buffer fits no record, so the kernel returns 0
+    at the end and EINVAL ("buffer too small") otherwise, and every filesystem
+    leaves the position where it was. Seek back to ``end`` all the same.
+    """
+    probe = ct.create_string_buffer(1)
+    length = read(fd, probe, 1)
+    code = ct.get_errno() if length < 0 else 0
+    if os.lseek(fd, end, os.SEEK_SET) != end:
+        raise ChangedDirectory
+    if length == 0:
+        return True
+    if length < 0 and code != errno.EINVAL:
+        raise OSError(code, os.strerror(code))
+    return False
+
+
+# Remote and userspace filesystems (statfs f_type): their listings and reads can
+# stall on the network, and FUSE mounts (sshfs, rclone, gvfs, cloud drives) may
+# download a file on read, like a dataless file on macOS. Resumable Watch is for
+# local disks, as on macOS (local APFS) and Windows (fixed NTFS/ReFS).
+LINUX_REMOTE_FILESYSTEMS = {
+    0x6969: "nfs",
+    0x517B: "smb",
+    0xFF534D42: "cifs",
+    0xFE534D42: "smb2",
+    0x65735546: "fuse",
+    0x01021997: "9p",
+    0x00C36400: "ceph",
+    0x73757245: "coda",
+    0x5346414F: "afs",
+    0x6B414653: "kafs",
+    0x0BD00BD0: "lustre",
+    0x20030528: "orangefs",
+    0x47504653: "gpfs",
+    0x0187: "autofs",
+}
+
+
+def _linux_statfs_type(fd: int) -> int:
+    libc = ct.CDLL(None, use_errno=True)
+    buf = ct.create_string_buffer(256)  # struct statfs is 120 bytes on 64-bit Linux.
+    if libc.fstatfs(fd, buf) < 0:
+        code = ct.get_errno()
+        raise OSError(code, os.strerror(code))
+    # f_type is the first field, a signed long (__fsword_t); magic numbers are unsigned.
+    return ct.c_long.from_buffer(buf).value & (1 << (8 * ct.sizeof(ct.c_long))) - 1
+
+
+def linux_require_local_filesystem(fd: int, fs_type=None) -> None:
+    """Refuse network and FUSE filesystems with ENOTSUP, like the macOS and Windows gates."""
+    kind = LINUX_REMOTE_FILESYSTEMS.get(_linux_statfs_type(fd) if fs_type is None else fs_type)
+    if kind is not None:
+        raise OSError(errno.ENOTSUP, f"Resumable Watch requires a local filesystem on Linux, not {kind}")
+
+
 def _page(fd: int, start: int) -> DirPage:
     read, statfs, header = _api()
     buf = ct.create_string_buffer(_PAGE_BYTES)
@@ -95,8 +154,10 @@ def _page(fd: int, start: int) -> DirPage:
     if length < 0:
         code = ct.get_errno()
         raise OSError(code, os.strerror(code))
-    eof = length == 0 or eof_bit
     end = os.lseek(fd, 0, os.SEEK_CUR)
+    if statfs is None and length > 0:
+        eof_bit = _linux_at_end(fd, read, end)
+    eof = length == 0 or eof_bit
     if length > len(buf) - (4 if statfs is not None else 0) or (not eof and end == start):
         raise ChangedDirectory
     names = []
@@ -191,6 +252,8 @@ def read_page(path: Path, stamp: list[int], start: int, proof: list | None) -> D
                 raise OSError(code, os.strerror(code))
             if info.type_name != b"apfs" or not info.flags & 0x1000:  # MNT_LOCAL
                 raise OSError(errno.ENOTSUP, "Resumable Watch requires local APFS on macOS")
+        elif sys.platform.startswith("linux"):
+            linux_require_local_filesystem(fd)
         if proof is not None:
             prior = _page(fd, proof[0])
             if prior.proof[2:] != proof[2:]:

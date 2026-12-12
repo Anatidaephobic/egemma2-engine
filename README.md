@@ -2,7 +2,7 @@
 
 An ultralight, local-first **multimodal embeddings engine** for Apple Silicon (macOS) powered by **Google EmbeddingGemma 2** and **Apple MLX**.
 
-> **Windows:** this branch adds a PyTorch backend and Windows versions of Watch's file, power and scheduling code. Apple Silicon still uses MLX with no PyTorch. See [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) for install steps, what changed and what is still untested on real Windows hardware.
+> **Windows and Linux:** a PyTorch backend and Windows and Linux versions of Watch's file, power and scheduling code. Apple Silicon still uses MLX with no PyTorch. See [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) and [docs/LINUX.md](docs/LINUX.md) for install steps, what changed and what is still untested on real hardware.
 
 Maps **text, code, images, audio, video, and interleaved combinations** into one shared 768-dimensional vector space—with **zero PyTorch**, **selective modality loading**, and **Matryoshka dimension truncation**.
 
@@ -89,9 +89,11 @@ egemma2 search "quarterly revenue" --db ~/.local/share/egemma2/index.db
 
 The default database paths are `~/.local/share/egemma2/index_v2.db` for `index --deep`, `watch`, `context`, and `mcp`, and `~/.local/share/egemma2/index.db` for plain `index`. Without `--db`, `search` prefers the v0.2 index when present, otherwise falls back to v0.1 unless v0.2 is required. `--deep` does not overwrite or convert a v0.1 index; re-index the source directories into a separate database. Pass `--db` to use a custom index consistently across commands.
 
-### 5. Time-Bounded Background Indexing (macOS; Windows on the `windows-port` branch)
+### 5. Time-Bounded Background Indexing (macOS, Windows, Linux)
 
 On Windows, Watch uses Task Scheduler instead of a LaunchAgent, skips OneDrive placeholders and Windows system folders, and replaces the Swift helper with pypdfium2, Windows OCR and headless Edge. See [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md#scheduled-watch-on-windows).
+
+On Linux, Watch uses a systemd user timer, reads power, thermal and idle state from `/sys` and the desktop, skips `/usr`, `/opt`, `/run` and network mounts, and uses the same in-process helper with tesseract or RapidOCR and headless Chromium. See [docs/LINUX.md](docs/LINUX.md#background-runs-with-systemd).
 
 ```bash
 # Preview discovery without modifying the configured index or watch state
@@ -108,7 +110,7 @@ With no paths, `egemma2 watch` scans `~/Documents`, not `/`. On local APFS, Watc
 
 On macOS, Watch and `index --deep` can search text from single-file iWork documents with an IWA archive layout, as well as legacy Keynote archives with `index.apxl`. They use the built-in iWork Spotlight importer on a temporary copy in test mode, which does not add the document to the Spotlight index. Private keys and unrecognized `.key` files still stay out of the index. Directory packages, encrypted archives, and files the native importer cannot read remain unsupported. The ZIP check caps both the file size and the expanded ZIP contents at 128 MiB.
 
-macOS system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`) and installed apps (`/Applications` and `.app`, `.framework`, `.bundle`, `.kext`, `.pkg` bundles) are skipped by default; on Windows the same goes for `C:\Windows` and `ProgramData` (system) and `Program Files`, Store and Steam folders (apps). Human-readable output says how many were skipped and which flag lifts them. `--include system` and `--include apps` index a category (`--include-system` is shorthand for both). `--allow PATH` indexes one folder or file that a built-in rule would skip, such as an app's folder in `~/Library` or `AppData`, and `--deny PATH` keeps one out. The most specific `--allow`/`--deny` entry wins and a tie goes to deny; rules that match inside an allowed folder still apply. Nothing lifts the hard floor: Watch's own database and state, device paths, links, pipes, cloud placeholders and other mounted volumes. See [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md#choosing-what-watch-indexes) for the full rule and examples. Taking a flag away stops new indexing there but does not remove files already indexed. Unsupported filesystems are reported as partial in a timed run; an explicitly uncapped run can use a slower filesystem walk.
+macOS system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`) and installed apps (`/Applications` and `.app`, `.framework`, `.bundle`, `.kext`, `.pkg` bundles) are skipped by default; on Windows the same goes for `C:\Windows` and `ProgramData` (system) and `Program Files`, Store and Steam folders (apps), and on Linux for `/usr`, `/etc`, `/boot`, `/lib` (system) and `/opt`, `/snap` (apps). Human-readable output says how many were skipped and which flag lifts them. `--include system` and `--include apps` index a category (`--include-system` is shorthand for both). `--allow PATH` indexes one folder or file that a built-in rule would skip, such as an app's folder in `~/Library` or `AppData`, and `--deny PATH` keeps one out. The most specific `--allow`/`--deny` entry wins and a tie goes to deny; rules that match inside an allowed folder still apply. Nothing lifts the hard floor: Watch's own database and state, device paths, links, pipes, cloud placeholders and other mounted volumes. See [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md#choosing-what-watch-indexes) for the full rule and examples. Taking a flag away stops new indexing there but does not remove files already indexed. Unsupported filesystems are reported as partial in a timed run; an explicitly uncapped run can use a slower filesystem walk.
 
 Watch indexes the opening chunks first and backfills the rest as time and system conditions allow. If other work is using most of the Mac’s CPU capacity, Watch pauses indexing and checks again within the same time limit. If the Mac stays busy, Watch reports that the slice was deferred; a later run can resume any saved progress. Watch stops on battery by default (`--on-battery` opts in), in Low Power Mode, or under serious/critical thermal pressure.
 
@@ -253,10 +255,10 @@ Switch models via `--model <alias-or-repo>` or `export EGEMMA2_MODEL=...`:
 
 ## Verification
 
-The suite currently collects **397 tests**. Run the **384 weight-free tests** without loading the embedding model:
+Run the weight-free tests without loading the embedding model. Tests that need the real weights carry the `weights` marker; CI runs this same command on Linux, Apple Silicon macOS and Windows:
 
 ```bash
-uv run pytest -q --ignore=tests/test_engine.py --ignore=tests/test_v02_mlx_e2e.py
+uv run pytest -q -m "not weights"
 ```
 
 Run the **13 tests in the Apple Silicon hardware group** serially, in a fresh process with the watch fixture first so its peak RSS is not contaminated by other inference. The on-AC discovery checkpoint is skipped unless `EGEMMA2_VERIFY_WATCH_CHECKPOINT=1`, so a default run reports 12 passed and 1 skipped:

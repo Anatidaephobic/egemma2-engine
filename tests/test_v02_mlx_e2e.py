@@ -27,10 +27,10 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "darwin" or platform.machine() != "arm64",
-    reason="requires Apple Silicon MLX",
-)
+pytestmark = [
+    pytest.mark.weights,
+    pytest.mark.skipif(sys.platform != "darwin" or platform.machine() != "arm64", reason="requires Apple Silicon MLX"),
+]
 
 MODEL_ID = "mlx-community/embeddinggemma-2-8bit"
 DIM = 256

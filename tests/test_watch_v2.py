@@ -1709,7 +1709,10 @@ def test_interrupted_generation_never_prunes_unseen_or_unreadable_paths(tmp_path
     with StoreV2(cfg.db_path) as store:
         assert store.get_file(deleted) and store.get_file(denied)
     finished = _run(cfg, telemetry_fn=dict)
-    assert finished.roots_partial == 1 and finished.discovery_skips["unreadable"] == 1
+    # Directory order decides which run meets the denied folder first (APFS sorts names;
+    # ext4 hashes them), and Watch counts it once and keeps it unavailable afterwards.
+    unreadable = partial.discovery_skips.get("unreadable", 0) + finished.discovery_skips.get("unreadable", 0)
+    assert finished.roots_partial == 1 and unreadable == 1
     assert finished.files_deleted == 1 and finished.chunks_embedded_pass1 == 0
     with StoreV2(cfg.db_path) as store:
         assert store.get_file(denied) and not store.get_file(deleted)

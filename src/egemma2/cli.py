@@ -79,7 +79,11 @@ def _add_media_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _default_watch_root() -> Path:
-    """~/Documents, or the redirected Documents known folder on Windows."""
+    """~/Documents, the redirected Documents known folder on Windows, or XDG Documents on Linux."""
+    if sys.platform.startswith("linux"):
+        from .linux_platform import documents_dir as linux_documents_dir
+
+        return linux_documents_dir()
     from .windows_platform import documents_dir
 
     return documents_dir()
@@ -1011,12 +1015,13 @@ def _system_skip_notice(skips: dict[str, int], include: Iterable[str] | bool) ->
 
     chosen = normalize_include((), include_system=include) if isinstance(include, bool) else frozenset(include)
     lines = []
-    what = {
-        "system": ("Windows and ProgramData folders" if sys.platform == "win32"
-                   else "macOS system folders (/System, /Library, /usr)"),
-        "apps": ("Program Files, Store and Steam folders" if sys.platform == "win32"
-                 else "/Applications and app/framework bundles"),
-    }
+    if sys.platform == "win32":
+        what = {"system": "Windows and ProgramData folders", "apps": "Program Files, Store and Steam folders"}
+    elif sys.platform.startswith("linux"):
+        what = {"system": "Linux system folders (/usr, /etc, /boot, /lib)", "apps": "/opt and /snap"}
+    else:
+        what = {"system": "macOS system folders (/System, /Library, /usr)",
+                "apps": "/Applications and app/framework bundles"}
     for category in INCLUDE_CATEGORIES:
         if category in chosen:
             continue
@@ -1101,6 +1106,23 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             print(json.dumps({k: v for k, v in plan.items() if k != "task_xml"}, indent=2, default=str))
         else:
             print(f"egemma2 scheduled task plan (dry_run={args.dry_run}): {plan['task_xml_path']}")
+            for step in plan["instructions"]:
+                print(f"  - {step}")
+        return 0
+
+    if args.setup and sys.platform.startswith("linux"):
+        from .linux_platform import build_setup_plan as build_linux_plan
+        from .linux_platform import write_units
+
+        plan = build_linux_plan(watch_paths=list(roots), db_path=db_path, rule_args=_watch_rule_args(args))
+        if not args.dry_run:
+            # Writes the unit files only; enabling the timer is left to the user (see instructions).
+            plan["units_written"] = [str(path) for path in write_units(plan)]
+        if args.json:
+            print(json.dumps({k: v for k, v in plan.items() if k not in {"service_unit", "timer_unit"}},
+                             indent=2, default=str))
+        else:
+            print(f"egemma2 systemd user timer plan (dry_run={args.dry_run}): {plan['timer_path']}")
             for step in plan["instructions"]:
                 print(f"  - {step}")
         return 0
@@ -1405,8 +1427,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument(
         "--include", action="append", choices=["system", "apps"], metavar="{system,apps}",
         help="Index a category of folders skipped by default; repeatable. system: the OS itself "
-             "(macOS /System, /Library, /usr; Windows C:\\Windows, ProgramData). apps: installed software "
-             "(macOS /Applications and app bundles; Windows Program Files on any drive, Store and Steam folders).",
+             "(macOS /System, /Library, /usr; Windows C:\\Windows, ProgramData; Linux /usr, /etc, /boot, /lib). "
+             "apps: installed software (macOS /Applications and app bundles; Windows Program Files on any drive, "
+             "Store and Steam folders; Linux /opt and /snap).",
     )
     p_watch.add_argument(
         "--include-system", action="store_true",
@@ -1423,7 +1446,8 @@ def build_parser() -> argparse.ArgumentParser:
              "--deny. Repeatable.",
     )
     p_watch.add_argument("--setup", action="store_true", help="macOS: generate/compile Egemma2Helper.app and the LaunchAgent. "
-                              "Windows: write a Task Scheduler definition and print how to register it.")
+                              "Windows: write a Task Scheduler definition and print how to register it. "
+                              "Linux: write a systemd user service and timer and print how to enable them.")
     p_watch.add_argument("--dry-run", action="store_true", help="Print plan or scan counts without mutating index or host.")
     p_watch.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_watch.set_defaults(func=_cmd_watch)

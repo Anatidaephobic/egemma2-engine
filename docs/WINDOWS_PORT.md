@@ -56,7 +56,7 @@ On Apple Silicon nothing changes: the dependency markers still install only `mlx
 | `/System`, `/Library`, `~/Library`, bundles | `C:\Windows`, `Program Files` on any drive, `ProgramData`, `~\AppData`, other users' profiles, device and WSL paths; see [Folders Watch refuses on Windows](#folders-watch-refuses-on-windows) |
 | `host_statistics` CPU ticks | `GetSystemTimes` |
 | IOKit power, Low Power Mode, thermal state | `GetSystemPowerStatus` (AC line, battery saver). Windows has no public thermal signal, so CPU load and battery saver stand in |
-| Swift helper: Vision OCR | `Windows.Media.Ocr` through `winrt`, falling back to RapidOCR |
+| Swift helper: Vision OCR | `Windows.Media.Ocr` through `winrt`, falling back to RapidOCR, then the `tesseract` command |
 | Swift helper: PDFKit | pypdfium2 |
 | Swift helper: WKWebView rendering | Headless Edge (or Chrome) with an isolated profile |
 | LaunchAgent | Task Scheduler XML: twice daily, AC power only, stops on battery, below-normal priority, no elevation |
@@ -68,7 +68,7 @@ On Apple Silicon nothing changes: the dependency markers still install only `mlx
 
 ## Folders Watch refuses on Windows
 
-Watch decides from the path alone first (no disk access), then checks each folder's own entry. The rules live in `fs_guards.GuardTables`: `windows_tables()` builds them from the environment and the known-folder API, `posix_tables()` holds the macOS and Linux rules, and `PathRules` applies either set on any machine. That is what lets `tests/test_fs_guards_windows.py` check the Windows decisions on a Mac or in Linux CI; its last eight tests run only on Windows; `tests/test_fs_guards_rules.py` checks the allow, deny and `--include` precedence on both tables, against the real folders.
+Watch decides from the path alone first (no disk access), then checks each folder's own entry. The rules live in `fs_guards.GuardTables`: `windows_tables()` builds them from the environment and the known-folder API, `posix_tables()` holds the macOS rules and `linux_tables()` adds the Linux ones (see [LINUX.md](LINUX.md#folders-watch-refuses-on-linux)), and `PathRules` applies either set on any machine. That is what lets `tests/test_fs_guards_windows.py` check the Windows decisions on a Mac or in Linux CI; its last eight tests run only on Windows; `tests/test_fs_guards_rules.py` checks the allow, deny and `--include` precedence on both tables, against the real folders.
 
 Paths are compared the way Win32 reads them: case-folded, `/` and `\` alike, `\\?\C:\` and `\\.\C:\` read as `C:\`, `\\?\UNC\host\share` as `\\host\share`, trailing dots and spaces dropped from each name (`C:\Windows.` opens `C:\Windows`), and 8.3 short names (`C:\PROGRA~1`) expanded. A name with a colon after the drive (`file:stream`) is refused as `invalid_path`.
 

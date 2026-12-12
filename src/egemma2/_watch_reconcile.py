@@ -11,7 +11,7 @@ from typing import Any
 
 from . import _fsio
 from .fs_guards import _stat_is_dataless
-from .store_v2 import StoreV2
+from .store_v2 import StoreV2, sqlite_int
 
 
 def directory_stamp(st: os.stat_result) -> list[int]:
@@ -27,7 +27,7 @@ def move_file(
         return None
     rows = store._conn.execute(
         "SELECT id, path FROM files WHERE dev=? AND ino=? AND scope=? AND kind!='folder' LIMIT 2",
-        (st.st_dev, st.st_ino, scope),
+        (sqlite_int(st.st_dev), sqlite_int(st.st_ino), scope),
     ).fetchall()
     if len(rows) != 1:
         return None  # Ambiguous hard-link history (or a file not previously indexed).
@@ -66,7 +66,7 @@ def _confirmed_missing(path: Path, root: Path, coverage: _Coverage, indexed_devi
     except OSError:
         return False  # Missing roots and inaccessible volumes are never authoritative.
     device = st.st_dev
-    if device != indexed_device or covered[1].get("stamp", [])[:2] != directory_stamp(st)[:2]:
+    if sqlite_int(device) != indexed_device or covered[1].get("stamp", [])[:2] != directory_stamp(st)[:2]:
         return False  # An unmounted volume may expose an ordinary directory at the mount point.
     for name in path.relative_to(root).parts:
         if (not stat.S_ISDIR(st.st_mode) or st.st_dev != device

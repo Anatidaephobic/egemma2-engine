@@ -65,6 +65,22 @@ class ChunkRecord:
     metadata: dict[str, Any]
 
 
+def sqlite_int(value: int) -> int:
+    """Fit a stat field into SQLite's signed 64-bit INTEGER.
+
+    Windows reports 64-bit volume serial numbers (and ReFS 128-bit file ids)
+    that can exceed it. Values that fit are unchanged; unsigned 64-bit values
+    wrap to their two's-complement form, and wider ones are folded first. Use
+    it on both sides when comparing a stat result with a stored dev or ino.
+    """
+    value = int(value)
+    if -(1 << 63) <= value < (1 << 63):
+        return value
+    while value >= (1 << 64):
+        value = (value & ((1 << 64) - 1)) ^ (value >> 64)
+    return value - (1 << 64) if value >= (1 << 63) else value
+
+
 @dataclass(frozen=True)
 class FileRecord:
     """Persisted indexed file metadata."""
@@ -633,8 +649,8 @@ class StoreV2:
                 dir_id,
                 scope,
                 norm_path,
-                int(dev),
-                int(ino),
+                sqlite_int(dev),
+                sqlite_int(ino),
                 float(mtime),
                 int(size),
                 sha256,
@@ -700,7 +716,7 @@ class StoreV2:
         """Update `files.path` / `dir_id` by `(dev, ino)` on moves/renames with zero re-embedding."""
         row = self._conn.execute(
             "SELECT id, mtime, size FROM files WHERE dev = ? AND ino = ?",
-            (int(dev), int(ino)),
+            (sqlite_int(dev), sqlite_int(ino)),
         ).fetchone()
         if not row:
             return None

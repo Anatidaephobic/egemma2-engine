@@ -13,7 +13,8 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
 | `src/egemma2/engine_common.py`, `engine_base.py` | Backend-free constants, prompts, MRL, media loading, `MultimodalItem`; `EngineBase` with the shared embed/probe orchestration. |
 | `src/egemma2/engine_mlx.py` | Apple Silicon MLX engine: `EmbeddingEngine`, `ModalityMode`, `_patch_embedding_gemma2_processor`, `_TappedEncoderLayer`, `resolve_local_model_path`. |
 | `src/egemma2/engine_torch.py` | Windows/Linux PyTorch engine on transformers `EmbeddingGemma2Model` (`google/embeddinggemma-2`), with forward-hook probe taps; `EGEMMA2_DEVICE`, `EGEMMA2_DTYPE` (bf16/fp32, never fp16). |
-| `src/egemma2/_fsio.py`, `windows_platform.py`, `windows_helper.py` | Portable directory handles and locks; Windows power/idle telemetry, Documents known folder and Task Scheduler XML; in-process helper (pypdfium2, Windows OCR/RapidOCR, headless Edge). See `docs/WINDOWS_PORT.md`. |
+| `src/egemma2/_fsio.py`, `windows_platform.py`, `windows_helper.py` | Portable directory handles and locks; Windows power/idle telemetry, Documents known folder and Task Scheduler XML; Windows helper (Windows OCR, then RapidOCR, then tesseract; headless Edge) and `default_helper_client()`. See `docs/WINDOWS_PORT.md`. |
+| `src/egemma2/portable_helper.py`, `linux_helper.py`, `linux_platform.py` | In-process helper shared by Windows and Linux (pypdfium2, OCR chain, headless Chromium-family browser); Linux helper (RapidOCR, then tesseract); `/sys` power and thermal, GNOME/X11 idle, XDG Documents, systemd user service and timer. See `docs/LINUX.md`. |
 | `src/egemma2/audio_probe.py` | Spoken-language linear probe on `audio_tower`: `AudioLinearProbe`, `AudioProbeResult`, `trim_silence_and_chunk`, `pool_audio_tower_stats`, v3/v2/v1 asset resolution. |
 | `src/egemma2/text_probe.py` | Layer-2 written-language & role linear probes: `TextLinearProbe`, `TextProbeResult`, `build_body_token_mask`, `pool_text_windows`, `bayesian_shrink_probabilities`, `apply_social_wrapper_mask`. |
 | `src/egemma2/store.py` | Legacy SQLite index and search: `VectorStore`, `SearchHit`, `classify_file`, `discover_files`, probe metadata filters. |
@@ -61,15 +62,15 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
   ```bash
   uv run pytest tests/test_audio_probe_v2.py tests/test_text_probe.py tests/test_store_filters.py -q
   ```
-- **Full weight-free suite** (384 tests; no embedding model load):
+- **Full weight-free suite** (no embedding model load; what CI runs on Linux, macOS and Windows, see `.github/workflows/ci.yml`). Mark any new test that needs the real weights with `@pytest.mark.weights`:
   ```bash
-  uv run pytest -q --ignore=tests/test_engine.py --ignore=tests/test_v02_mlx_e2e.py
+  uv run pytest -q -m "not weights"
   ```
-- **PyTorch backend and Windows layer** (weight-free; tiny random checkpoint; Windows-only tests skip elsewhere):
+- **PyTorch backend, Windows and Linux layers** (weight-free; tiny random checkpoint; platform-only tests skip elsewhere):
   ```bash
-  EGEMMA2_BACKEND=torch uv run pytest tests/test_engine_torch.py tests/test_windows_port.py -q
+  EGEMMA2_BACKEND=torch uv run pytest tests/test_engine_torch.py tests/test_windows_port.py tests/test_linux_port.py -q
   ```
-- **Apple Silicon hardware group** (13 tests; 393 tests total with the weight-free suite). The on-AC discovery checkpoint is skipped unless `EGEMMA2_VERIFY_WATCH_CHECKPOINT=1`, so a default run reports 12 passed, 1 skipped. Run in a fresh process, with the Watch fixture first for its process RSS measurement:
+- **Apple Silicon hardware group** (13 tests, marked `weights`). The on-AC discovery checkpoint is skipped unless `EGEMMA2_VERIFY_WATCH_CHECKPOINT=1`, so a default run reports 12 passed, 1 skipped. Run in a fresh process, with the Watch fixture first for its process RSS measurement:
   ```bash
   uv run pytest tests/test_v02_mlx_e2e.py tests/test_engine.py -q
   ```
@@ -85,7 +86,7 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
 ## 4. v0.2 Operational Notes
 
 - `egemma2 index --deep <directory>` and `egemma2 watch <directory>` write to `~/.local/share/egemma2/index_v2.db` by default. Plain `index` still uses the separate v0.1 `index.db`; `search` prefers an existing v0.2 index. Use `search --v2`, `context add/list/rm`, and `mcp` for the v0.2 retrieval path. Do not migrate a v0.1 database in place.
-- `egemma2 watch --setup --dry-run --json` prints a setup plan without applying it. Non-dry setup compiles the helper; signing, Full Disk Access, and LaunchAgent installation are manual. Do not bootstrap a job or leave `serve`, `mcp`, or `watch` running after ad-hoc checks.
+- `egemma2 watch --setup --dry-run --json` prints a setup plan without applying it. On macOS non-dry setup compiles the helper; signing, Full Disk Access, and LaunchAgent installation are manual. On Windows and Linux it writes the task XML or the systemd user units but never registers or enables them. Do not bootstrap a job or leave `serve`, `mcp`, or `watch` running after ad-hoc checks.
 - Preserve the weight-free import path: top-level SDK imports must not load an embedding model, start a helper, or open an index. Keep package version, MCP server version, and helper bundle version aligned. When building a wheel, verify `egemma2/swift/Egemma2Helper.swift` and `egemma2/assets/*.npz` are present.
 
 See [`docs/DESIGN_V02.md`](docs/DESIGN_V02.md) for the architecture and [`README.md`](README.md) for CLI and MCP examples.
