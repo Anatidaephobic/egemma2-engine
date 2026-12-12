@@ -384,6 +384,11 @@ def test_native_render_html(native_helper: Path, tmp_path: Path) -> None:
             <img src="{remote}">
         """, encoding="utf-8")
         with HelperClient(native_helper) as client:
+            # The helper caps a render at 3 seconds. The first WebKit render in a fresh
+            # process also starts WebKit's own processes, which on a cold CI runner can
+            # take longer than that (4 of 7 macOS CI runs timed out here). Render once to
+            # warm WebKit up, then check the render that a running helper would do.
+            client.render_html(html, tmp_path / "warm-up", max_viewports=1)
             result = client.render_html(html, tmp_path / "out", max_viewports=99, timeout_sec=10)
             assert client.ping()  # WebKit must not take over the stdio loop.
         listener.setblocking(False)
