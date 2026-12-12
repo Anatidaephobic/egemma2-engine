@@ -247,7 +247,10 @@ def test_watch_eligibility_denies_home_and_system_views_without_io(tmp_path):
             (Path("/private/var/db/dslocal"), "private_system"),
         ) if sys.platform != "win32" else ()),
         (Path("/"), "container_root"),
-        (Path("/Users"), "container_root"),
+        # On Windows a driveless /Users is on the current drive, which need not hold the
+        # profiles folder (CI checks out on D:), so name the system drive's folder.
+        (Path(os.environ.get("SystemDrive", "C:") + "\\Users") if sys.platform == "win32" else Path("/Users"),
+         "container_root"),
     )
     with patch.object(guards.os, "lstat") as lstat, patch("builtins.open") as open_file:
         for root, reason in private:
