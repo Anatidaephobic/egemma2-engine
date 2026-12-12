@@ -11,7 +11,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+
+# Real weights on Apple Silicon MLX. Skip the module cleanly elsewhere, where the
+# MLX-only names below don't exist; CI deselects it with -m "not weights".
+pytest.importorskip("mlx.core", reason="requires Apple Silicon MLX")
+pytestmark = pytest.mark.weights
+
+from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image, ImageDraw
 
 from egemma2 import EmbeddingEngine, MultimodalItem, VectorStore
