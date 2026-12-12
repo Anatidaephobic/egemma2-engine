@@ -17,11 +17,9 @@ for browser in [c for c in cands if c and c.exists()]:
     base = portable_helper.browser_command(browser, html, work / "x.png", work / "prof", height=900)
     variants = {
         "as-is": base,
-        "no-net-flags": [a for a in base if not a.startswith(("--host-resolver", "--proxy"))],
-        "no-profile": [a for a in base if not a.startswith("--user-data-dir")],
-        "no-disable-features": [a for a in base if not a.startswith(("--disable-features", "--blink-settings"))],
-        "minimal": [str(browser), "--headless=new", "--screenshot=PNG", "--window-size=1280,900", html.as_uri()],
-        "old-headless": [str(browser), "--headless", "--screenshot=PNG", "--window-size=1280,900", html.as_uri()],
+        "no-blink": [a for a in base if not a.startswith("--blink-settings")],
+        "no-features": [a for a in base if not a.startswith("--disable-features")],
+        "no-both": [a for a in base if not a.startswith(("--disable-features", "--blink-settings"))],
     }
     for name, cmd in variants.items():
         out = work / f"{browser.stem}-{name}.png"
