@@ -47,6 +47,7 @@ def fake_loader(monkeypatch, tmp_path):
         get_active_memory=lambda: 0,
         get_peak_memory=lambda: 0,
         get_cache_memory=lambda: 0,
+        default_device=lambda: "cpu",
     ))
     return loader
 
