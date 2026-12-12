@@ -105,6 +105,14 @@ def init_watch_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS watch_file_stage_fifo ON watch_files(root_id, stage, sequence);
 
         CREATE TABLE IF NOT EXISTS watch_orphans (key TEXT PRIMARY KEY) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS watch_replaced_probes (
+            file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            chunk_key TEXT NOT NULL REFERENCES vectors(chunk_key) ON DELETE CASCADE,
+            metadata_json TEXT NOT NULL,
+            PRIMARY KEY (file_id, chunk_key)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS watch_replaced_probes_key ON watch_replaced_probes(chunk_key);
         """
     )
 

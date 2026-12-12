@@ -20,7 +20,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from egemma2 import _watch_cpu, fs_guards, media_v2, watch_v2
+from egemma2 import _iwork, _watch_cpu, chunking_v2, fs_guards, media_v2, watch_v2
 from egemma2.macos_helper import PdfPageInfo, SystemTelemetry
 from egemma2.cli import build_parser, main
 from egemma2.server import create_app
@@ -1228,6 +1228,173 @@ def test_native_telemetry_ocr_and_pdf_html_routes(tmp_path, monkeypatch):
         assert any(c.metadata.get("text_probe") == {"label": "vision-text"} for c in html)
 
 
+@pytest.mark.parametrize("visual", [False, True])
+def test_watch_long_pdf_resumes_within_page_and_keeps_all_text(tmp_path, monkeypatch, visual):
+    config = _watch_config(tmp_path, max_minutes=0.05, first_share_chunks=1)
+    path = config.roots[0].resolve() / "report.pdf"
+    path.write_bytes(b"pdf")
+    long = " ".join(f"Survey entry {i} describes rainfall across the coastal provinces." for i in range(300))
+    short = "A brief comparison reports rainfall across the coastal provinces over several seasons."
+
+    class Helper(_FakeHelper):
+        def pdf_page_count(self, path):
+            return 2
+
+        def extract_pdf_page(self, path, page_number):
+            return PdfPageInfo(page_number, long if page_number == 1 else short, visual and page_number == 1)
+
+        def render_pdf_page(self, path, page_number, out_dir):
+            assert visual and page_number == 1
+            return self._render(out_dir, "page-1.png")
+
+    helper = Helper()
+    monkeypatch.setattr(watch_v2, "HelperClient", lambda: helper)
+    clock = _WatchClock()
+    embedder = _FakePhaseEmbedder()
+    embed_texts = embedder.embed_texts
+
+    interrupted = False
+
+    def interrupt(texts, **kwargs):
+        nonlocal interrupted
+        if " > page 1 | text: " in texts[0] and not interrupted:
+            interrupted = True
+            clock.now += 4
+        return embed_texts(texts, **kwargs)
+
+    monkeypatch.setattr(embedder, "embed_texts", interrupt)
+    assert _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict).timed_out_slice
+    with StoreV2(config.db_path) as store:
+        cursor = store.get_file(path).info["watch_cursor"]
+        assert (cursor["text"], cursor["pdf_text_page"], cursor["pdf_text_part"]) == (1, 0, 1)
+        (first,) = store.get_neighbor_chunks(path, 0)
+        assert first.sets_scale == 1
+
+    _run(config, embedder, clock_fn=clock.monotonic, telemetry_fn=dict)
+    with StoreV2(config.db_path) as store:
+        file = store.get_file(path)
+        assert file.backfill_complete == 1 and file.info["watch_cursor"] == {"text": -1, "vision": -1}
+        result = store.get_neighbor_chunks(path, 0, window=100)
+        assert result[0] == first
+        bodies = dict(store._conn.execute("SELECT rowid, body FROM fts"))
+        assert all(c.loc_start == c.loc_end and len(bodies[c.id]) <= chunking_v2.MAX_CHARS for c in result)
+        page = [c for c in result if c.loc_start == 1]
+        composites = [c for c in page if c.centering_bucket == "composite_vision"]
+        assert len(composites) == len(helper.rendered) == int(visual)
+        ordered = composites + [c for c in page if c.centering_bucket == "text"]
+        assert "".join(bodies[c.id] for c in ordered) == long
+        following = [c for c in result if c.loc_start == 2]
+        assert len(following) == 1 and bodies[following[0].id] == short and following[0].sets_scale == 0
+        assert sum(c.sets_scale for c in page) == 1 + int(visual)
+    inputs = [prompt for batch in embedder.text_calls for prompt in batch if " > page " in prompt]
+    assert len(inputs) == len(set(inputs)) == len(result) - int(visual)
+
+
+@pytest.mark.parametrize("suffix", ["pdf", "jsonl"])
+def test_watch_repairs_legacy_oversized_rows_without_reembedding_small_chunks(tmp_path, monkeypatch, suffix):
+    config = _watch_config(tmp_path, max_minutes=0, first_share_chunks=1)
+    path = config.roots[0].resolve() / f"report.{suffix}"
+    long = " ".join(f"Survey entry {i} describes local rainfall." for i in range(260))
+    short = "A brief comparison reports rainfall across the coastal provinces over several seasons."
+    if suffix == "pdf":
+        path.write_bytes(b"pdf")
+
+        class Helper(_FakeHelper):
+            def pdf_page_count(self, path):
+                return 2
+
+            def extract_pdf_page(self, path, page_number):
+                return PdfPageInfo(page_number, long if page_number == 1 else short, False)
+
+        monkeypatch.setattr(watch_v2, "HelperClient", Helper)
+    else:
+        path.write_text(json.dumps({"text": long}) + "\n" + json.dumps({"text": short}))
+
+    embedder = _FakePhaseEmbedder()
+    with monkeypatch.context() as patch:
+        patch.setattr(chunking_v2, "MAX_CHARS", len(long) * 2)
+        _run(config, embedder, telemetry_fn=dict)
+    with StoreV2(config.db_path) as store:
+        before = store.get_neighbor_chunks(path, 0, window=100)
+        large, small = before
+        size = store._conn.execute("SELECT length(body) FROM fts WHERE rowid=?", (large.id,)).fetchone()[0]
+        assert size > chunking_v2.MAX_CHARS and small.chunk_key
+        file_id = store.get_file(path).id
+    calls_before = len(embedder.text_calls)
+    clock = _WatchClock()
+    embed_texts = embedder.embed_texts
+
+    def interrupt(texts, **kwargs):
+        if "Survey entry" in texts[0]:
+            clock.now += 4
+        return embed_texts(texts, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(embedder, "embed_texts", interrupt)
+        assert _run(dataclasses.replace(config, max_minutes=0.05), embedder,
+                    clock_fn=clock.monotonic, telemetry_fn=dict).timed_out_slice
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(file_id).backfill_complete == 0
+        assert store._conn.execute(
+            "SELECT 1 FROM watch_replaced_probes WHERE file_id=? AND chunk_key=?", (file_id, small.chunk_key),
+        ).fetchone()
+
+    _run(config, embedder, telemetry_fn=dict)
+    assert len(embedder.text_calls) > calls_before
+    assert all(short not in text for call in embedder.text_calls[calls_before:] for text in call)
+    with StoreV2(config.db_path) as store:
+        after = store.get_neighbor_chunks(path, 0, window=100)
+        assert store.get_file(path).id == file_id
+        assert store._conn.execute("SELECT max(length(body)) FROM fts").fetchone()[0] <= chunking_v2.MAX_CHARS
+        assert all(c.chunk_key != large.chunk_key for c in after)
+        assert after[-1].chunk_key == small.chunk_key and after[-1].metadata == small.metadata
+        assert store._conn.execute("SELECT 1 FROM watch_replaced_probes").fetchone() is None
+    calls_after = len(embedder.text_calls)
+    _run(config, embedder, telemetry_fn=dict)
+    assert len(embedder.text_calls) == calls_after
+
+
+def test_watch_legacy_pdf_text_cursor_revisits_skipped_layout_page(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path, max_minutes=0)
+    path = config.roots[0].resolve() / "report.pdf"
+    path.write_bytes(b"pdf")
+    long = " ".join(f"Survey entry {i} describes rainfall across the coastal provinces." for i in range(140))
+    short = "A brief comparison reports rainfall across the coastal provinces over several seasons."
+
+    class Helper(_FakeHelper):
+        def pdf_page_count(self, path):
+            return 2
+
+        def extract_pdf_page(self, path, page_number):
+            return PdfPageInfo(page_number, long if page_number == 2 else short, page_number == 2)
+
+    monkeypatch.setattr(watch_v2, "HelperClient", Helper)
+    with StoreV2(config.db_path) as store:
+        store.ensure_compatible(config.model_id, config.dim)
+        st = path.stat()
+        directory = store.upsert_directory(path.parent, path.parent.name, scope=config.scope)
+        # Old Watch finished the text pass (skipping the layout page) but was
+        # stopped before the vision pass; no oversized body exists to detect.
+        fid = store.upsert_file(
+            dir_id=directory, path=path, dev=st.st_dev, ino=st.st_ino, mtime=st.st_mtime,
+            size=st.st_size, kind="pdf", scope=config.scope, backfill_complete=0,
+            info={"watch_cursor": {"text": -1}, "watch_helper": True},
+        )
+        store.replace_file_chunks(fid, [ChunkInput(0, None, "text", loc_start=1, loc_end=1, body=short)])
+
+    _run(config, telemetry_fn=dict)
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(fid).backfill_complete
+        rows = store._conn.execute(
+            "SELECT c.centering_bucket, f.body FROM chunks c JOIN fts f ON f.rowid=c.id "
+            "WHERE c.file_id=? AND c.loc_start=2 ORDER BY c.chunk_index", (fid,),
+        ).fetchall()
+        assert all(len(body) <= chunking_v2.MAX_CHARS for _, body in rows)
+        assert "".join(body for bucket, body in rows if bucket == "composite_vision") + "".join(
+            body for bucket, body in rows if bucket == "text"
+        ) == long
+
+
 def test_video_sidecars_soundtrack_and_resume(tmp_path, monkeypatch):
     config = _watch_config(tmp_path)
     root = config.roots[0].resolve()
@@ -1946,6 +2113,46 @@ def test_text_probe_tap_evaluates_long_sequences_early_when_checkpointing(monkey
     assert np.array_equal(results[True][0], results[False][0])
     if results[True][1] is not None:
         assert np.array_equal(results[True][1], results[False][1])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Watch iWork support uses macOS")
+def test_watch_preview_and_index_accept_verified_keynote_but_not_keys(tmp_path, monkeypatch):
+    import zipfile
+
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    presentation = root / "March Slides.KEY"
+    with zipfile.ZipFile(presentation, "w") as archive:
+        archive.writestr("index.apxl", '<key:presentation xmlns:key="http://developer.apple.com/namespaces/keynote2"/>')
+    secret = root / "private.key"
+    secret.write_text("-----BEGIN PRIVATE KEY-----\nsecretmarker\n-----END PRIVATE KEY-----")
+    package = root / "Backup.key"
+    package.mkdir()
+    (package / "inside.txt").write_text("Package content must stay excluded from Watch.")
+    alias = root / "Alias.key"
+    alias.symlink_to(presentation)
+
+    imported = []
+
+    def extract(path, *, timeout):
+        imported.append((path, timeout))
+        return "The presentation examines the distribution of coastal sediment in spring."
+
+    monkeypatch.setattr(_iwork, "extract_text", extract)
+    preview = watch_v2.preview_watch(config)
+    assert preview.files_scanned == 1 and not imported and not config.db_path.exists()
+    assert preview.discovery_skips["path_rule"] == preview.discovery_skips["symlink"] == 1
+    embedder = _FakePhaseEmbedder()
+    stats = _run(config, embedder, telemetry_fn=dict)
+    assert stats.files_scanned == 1 and stats.files_quarantined == 0
+    assert imported == [(presentation, 10.0)]
+    assert any("March Slides.KEY | text:" in text for batch in embedder.text_calls for text in batch)
+    assert not embedder.image_calls and not embedder.audio_calls
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(presentation).kind == "doc"
+        assert store.get_file(secret) is None and store.get_file(alias) is None
+        assert store.get_file(package / "inside.txt") is None
+        assert store.search_fts("coastal sediment") and not store.search_fts("secretmarker")
 
 
 def test_watch_include_system_indexes_bundles_and_opt_out_stops_new_work(tmp_path):

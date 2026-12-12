@@ -24,7 +24,7 @@ from weakref import finalize
 
 import numpy as np
 
-from . import _watch_cpu, _watch_discovery, _watch_reconcile, chunking_v2, fs_guards, media_v2, ranking_v2
+from . import _iwork, _watch_cpu, _watch_discovery, _watch_reconcile, chunking_v2, fs_guards, media_v2, ranking_v2
 from ._watch_state import FileStage, QueuedFile, RootScan, WatchState
 from .engine import DEFAULT_MODEL_ID, has_audio_stream
 from .macos_helper import MAX_HTML_RENDER_BYTES, HelperClient
@@ -404,7 +404,7 @@ def _classify_watch_kind(path: Path) -> Optional[str]:
         return "pdf"
     if ext in _HTML_EXTENSIONS:
         return "html"
-    if (ext in TEXT_EXTENSIONS or ext in _OFFICE_EPUB_EXTENSIONS
+    if (ext in TEXT_EXTENSIONS or ext in _OFFICE_EPUB_EXTENSIONS or ext in _iwork.EXTENSIONS
             or ext in _CAPTION_EXTENSIONS or path.name.casefold() == "readme"):
         return "doc"
     if ext in CODE_EXTENSIONS or ext in _JSON_EXTENSIONS:
@@ -427,6 +427,10 @@ def _hash_key(prefix: str, model_id: str, dim: int, payload: str) -> str:
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
+def _uses_bounded_record_chunks(path: Path, kind: str) -> bool:
+    return kind == "pdf" or path.suffix.lower() in {".json", ".jsonl", ".ndjson"}
+
+
 def _discovered_file(
     store: StoreV2,
     policy: fs_guards.WatchEligibility,
@@ -437,8 +441,11 @@ def _discovered_file(
     move: bool = True,
 ) -> tuple[DiscoveredFile | None, int]:
     path = Path(job.path)
-    reason, st = policy.check(path)
-    if reason is not None or st is None or not stat.S_ISREG(st.st_mode) or quarantined(path):
+    probe_iwork = path.suffix.lower() in _iwork.EXTENSIONS
+    if probe_iwork and quarantined(path):
+        return None, 0
+    reason, st = policy.check(path, probe_iwork=probe_iwork)
+    if reason is not None or st is None or not stat.S_ISREG(st.st_mode) or (not probe_iwork and quarantined(path)):
         return None, 0
     directory = path.parent
     try:
@@ -510,6 +517,25 @@ def _discovered_file(
         or existing.info.get("watch_subtitles", []) != stamps
         or (helper_available and kind in {"html", "screenshot"} and not existing.info.get("watch_helper"))
     )
+    if (existing is not None and not needs_embed and _uses_bounded_record_chunks(path, kind)
+            and (kind != "pdf" or helper_available)
+            and existing.info.get("watch_text_chunk_cap") != chunking_v2.MAX_CHARS):
+        # Legacy PDF text counted pages; an already skipped layout page can now
+        # have text continuations, even if no oversized chunk was saved yet.
+        old_pdf_cursor = kind == "pdf" and not existing.backfill_complete and bool(
+            existing.info.get("watch_cursor", {}).get("text", 0)
+        )
+        needs_embed = old_pdf_cursor or store._conn.execute(
+            "SELECT 1 FROM chunks c WHERE c.file_id=? AND EXISTS ("
+            "SELECT 1 FROM fts WHERE rowid=c.id AND length(body)>?) LIMIT 1",
+            (existing.id, chunking_v2.MAX_CHARS),
+        ).fetchone() is not None
+        if not needs_embed and existing.backfill_complete:
+            with store._conn:
+                store._conn.execute(
+                    "UPDATE files SET info_json=json_set(info_json, '$.watch_text_chunk_cap', ?) WHERE id=?",
+                    (chunking_v2.MAX_CHARS, existing.id),
+                )
     return DiscoveredFile(
         path, rel_path, dir_id, directory, kind, st.st_dev, st.st_ino, st.st_mtime, st.st_size,
         needs_embed, not needs_embed and existing.backfill_complete == 0,
@@ -656,8 +682,10 @@ def _default_telemetry() -> dict[str, Any]:
     }
 
 
-def _extract_file_text(path: Path) -> str:
+def _extract_file_text(path: Path, *, iwork_timeout: float = 10.0) -> str:
     ext = path.suffix.lower()
+    if ext in _iwork.EXTENSIONS:
+        return _iwork.extract_text(path, timeout=iwork_timeout)
     if ext == ".docx":
         return media_v2.extract_docx_text(path)
     if ext == ".pptx":
@@ -772,8 +800,8 @@ def _iter_audio_windows(
 class _FileProgress:
     item: DiscoveredFile
     phases: tuple[str, ...]
-    # Next source index per phase (-1 when complete). Streaming audio counts audible
-    # windows here for first-share scheduling and checkpoints its timeline in audio_sample.
+    # Next logical slot per phase (-1 when complete). Streaming audio and PDF
+    # text track the source position separately from the first-share slot count.
     cursor: dict[str, int]
     reset: bool
     caption_stamp: _FileStamp | None = None
@@ -810,7 +838,9 @@ def run_watch_slice(
     clock = clock_fn or time.monotonic
     sleeper = sleep_fn or time.sleep
     caps_applier = apply_mlx_caps_fn or _default_apply_mlx_caps
-    extract_text = text_extractor or _extract_file_text
+    extract_text = text_extractor or partial(
+        _extract_file_text, iwork_timeout=min(10.0, config.extraction_timeout_seconds),
+    )
     gate = gpu_gate if gpu_gate is not None else InteractiveGPUGate(default_interactive_lock_path())
     active_embedder = embedder or _MLXPhaseEmbedder(config.model_id)
 
@@ -826,10 +856,6 @@ def run_watch_slice(
     failed: set[Path] = set()
     approved: dict[Path, DiscoveredFile] = {}
     hashes: dict[Path, str] = {}
-    # On an edit, the opening share replaces old occurrences before the tail runs.
-    # Keep their probe results for the tail even when the old vector is now orphaned.
-    replaced_probes: dict[Path, dict[str, Any]] = {}
-
     def _poll_throttle() -> tuple[dict[str, Any], fs_guards.ThrottleDecision]:
         reading = dict(get_telemetry())
         cores = int(reading.get("num_cores") or os.cpu_count() or 8)
@@ -943,7 +969,7 @@ def run_watch_slice(
     ) -> os.stat_result | None:
         if item.policy is None or path.parent != item.dir_path:
             return None
-        reason, st = item.policy.check(path)
+        reason, st = item.policy.check(path, probe_iwork=path == item.path)
         if reason or st is None or not stat.S_ISREG(st.st_mode):
             return None
         if quarantine.is_quarantined(path, case_alias=st if synthesized_name else None):
@@ -1008,7 +1034,13 @@ def run_watch_slice(
             if probe:
                 cached = probe_cache.get((key, probe))
                 if cached is None and path is not None:
-                    cached = replaced_probes.get(path, {}).get(key, {}).get(probe)
+                    row = store._conn.execute(
+                        """SELECT json_extract(metadata_json, ?) FROM watch_replaced_probes
+                           WHERE file_id = (SELECT id FROM files WHERE path = ?) AND chunk_key = ?
+                           AND json_type(metadata_json, ?) = 'object'""",
+                        (f"$.{probe}", str(path), key, f"$.{probe}"),
+                    ).fetchone()
+                    cached = json.loads(row[0]) if row else None
                 if cached is None:
                     row = store._conn.execute(
                         """SELECT json_extract(metadata_json, ?) FROM chunks
@@ -1054,7 +1086,7 @@ def run_watch_slice(
     ) -> list[chunking_v2.TextChunk]:
         return chunking_v2.chunk_text(
             text, label or item.rel_path, model_id=config.model_id, dim=config.dim,
-            scope=config.scope, size_bytes=item.size,
+            scope=config.scope, size_bytes=item.size, verified_iwork=item.path.suffix.lower() in _iwork.EXTENSIONS,
         )
 
     def _vision_input(
@@ -1130,6 +1162,15 @@ def run_watch_slice(
         work.cursor["audio_sample"] = next_sample  # Advance audible windows only after indexing.
         return chunk
 
+    def _pdf_text_step(
+        work: _FileProgress, chunk: chunking_v2.TextChunk | None,
+        next_page: int, next_part: int, sets_scale: int,
+    ) -> ChunkInput | None:
+        result = _text_input(work.item, chunk, sets_scale) if chunk is not None else None
+        # Save the subpage position only when the corresponding work succeeded.
+        work.cursor.update(pdf_text_page=next_page, pdf_text_part=next_part)
+        return result
+
     def _work(
         work: _FileProgress, phase: str, cursor: int,
     ) -> Iterator[tuple[int, Callable[[int], ChunkInput | None] | None]]:
@@ -1138,23 +1179,38 @@ def run_watch_slice(
         if item.kind == "pdf":
             assert helper is not None
             count = _extract(item.path, helper.pdf_page_count)
-            for idx in range(cursor, count):
-                page = _extract(item.path, helper.extract_pdf_page, idx + 1)
+            start_page = work.cursor.get("pdf_text_page", cursor) if phase == "text" else cursor
+            start_part = work.cursor.get("pdf_text_part", 0) if phase == "text" else 0
+            for page_idx in range(start_page, count):
+                page = _extract(item.path, helper.extract_pdf_page, page_idx + 1)
                 route = media_v2.route_pdf_page(
                     page.text, page_number=page.page_number, has_visual_layout=page.has_visual_layout,
                 )
-                if phase == "text" and route.route == "text":
-                    label = f"{item.rel_path} > page {page.page_number}"
-                    key = _hash_key("v2|pdf-text", config.model_id, config.dim, f"{label}|{route.prompt_text}")
+                if phase == "vision":
+                    yield page_idx, partial(_pdf_vision, item, route) if route.route != "text" else None
+                    continue
+
+                bodies = route.text_continuation
+                if route.route == "text":
+                    bodies = (route.prompt_text, *bodies)
+                if not bodies:
+                    # Keep the skipped page's slot so small PDFs use the same
+                    # opening-share assignments as before.
+                    yield cursor, partial(_pdf_text_step, work, None, page_idx + 1, 0)
+                    cursor += 1
+                    continue
+                label = f"{item.rel_path} > page {page.page_number}"
+                for part in range(start_part if page_idx == start_page else 0, len(bodies)):
+                    body = bodies[part]
+                    key = _hash_key("v2|pdf-text", config.model_id, config.dim, f"{label}|{body}")
                     chunk = chunking_v2.TextChunk(
-                        idx, key, item.rel_path, None, route.prompt_text,
-                        f"title: {label} | text: {route.prompt_text}", page.page_number, page.page_number,
+                        cursor, key, item.rel_path, None, body,
+                        f"title: {label} | text: {body}", page.page_number, page.page_number,
                     )
-                    yield idx, partial(_text_input, item, chunk)
-                elif phase == "vision" and route.route != "text":
-                    yield idx, partial(_pdf_vision, item, route)
-                else:
-                    yield idx, None
+                    next_page, next_part = ((page_idx, part + 1) if part + 1 < len(bodies)
+                                            else (page_idx + 1, 0))
+                    yield cursor, partial(_pdf_text_step, work, chunk, next_page, next_part)
+                    cursor += 1
         elif phase == "text" and item.kind == "video":
             cues = []
             for path in item.sidecars:
@@ -1289,21 +1345,13 @@ def run_watch_slice(
     def _save(work: _FileProgress, chunks: list[ChunkInput]) -> None:
         item = work.item
         existing = store.get_file(item.path)
-        if existing and work.reset:
-            if len(replaced_probes) >= _FILES_PER_ROOT:
-                replaced_probes.pop(next(iter(replaced_probes)))  # Keep the working set bounded.
-            replaced_probes[item.path] = {
-                key: json.loads(metadata) for key, metadata in store._conn.execute(
-                    "SELECT chunk_key, metadata_json FROM chunks "
-                    "WHERE file_id = ? AND chunk_key IS NOT NULL AND metadata_json != '{}'",
-                    (existing.id,),
-                )
-            }
         complete = all(work.cursor.get(p) == -1 for p in work.phases)
         info: dict[str, Any] = {
             "watch_cursor": work.cursor, "watch_subtitles": item.subtitle_stamp,
             "watch_helper": helper is not None,
         }
+        if _uses_bounded_record_chunks(item.path, item.kind):
+            info["watch_text_chunk_cap"] = chunking_v2.MAX_CHARS
         # Persist the dependency only after its slot was consumed. Cursor 1 means
         # the pure image is already saved, but the caption has not been processed.
         caption_done = work.cursor.get("vision") in {-1, 2}
@@ -1319,6 +1367,15 @@ def run_watch_slice(
                 info=info, _commit=False,
             )
             if work.reset:
+                # The opening share replaces old occurrences. Keep their probe
+                # metadata in SQLite until the tail finishes, possibly in another slice.
+                if not complete:
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO watch_replaced_probes(file_id, chunk_key, metadata_json) "
+                        "SELECT file_id, chunk_key, metadata_json FROM chunks "
+                        "WHERE file_id=? AND chunk_key IS NOT NULL AND metadata_json != '{}'",
+                        (fid,),
+                    )
                 store._clear_file_chunks(fid)
             elif work.replace_caption and caption_done:
                 store._conn.execute(
@@ -1332,9 +1389,9 @@ def run_watch_slice(
                 ).fetchone()
                 start = row[0] + 1 if row else 0
                 store._insert_file_chunks(fid, [replace(ch, chunk_index=start + i) for i, ch in enumerate(chunks)])
+            if complete:
+                store._conn.execute("DELETE FROM watch_replaced_probes WHERE file_id=?", (fid,))
         work.reset = False
-        if complete:
-            replaced_probes.pop(item.path, None)
 
     def _run_file_phase(work: _FileProgress, phase: str, sets_scale: int) -> bool:
         """Return False on a pause, after closing extraction and saving progress."""
@@ -1373,6 +1430,9 @@ def run_watch_slice(
                 cursor = -1  # EOF confirmed, even if no time remains to pull the generator again.
             if cursor == -1 or (audio_decoder is not None and cursor != start):
                 work.cursor.pop("audio_sample", None)
+        if phase == "text" and item.kind == "pdf" and cursor == -1:
+            work.cursor.pop("pdf_text_page", None)
+            work.cursor.pop("pdf_text_part", None)
         if cursor != start or chunks or work.cursor.get("audio_sample") != start_sample:
             work.cursor[phase] = cursor
             _save(work, chunks)
@@ -1719,7 +1779,6 @@ def run_watch_slice(
             for scan, job, work in jobs:
                 if work is None or work.item.path in failed or all(work.cursor.get(p) == -1 for p in work.phases):
                     state.finish(scan, job.sequence)
-                    replaced_probes.pop(Path(job.path), None)
                 elif all(work.cursor.get(p, 0) == -1 or work.cursor.get(p, 0) >= head_limit for p in work.phases):
                     state.defer(scan, job.sequence, stage="tail")
                 else:

@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import fs_guards
+from . import _iwork, fs_guards
 from ._watch_dir import ChangedDirectory, read_page, read_uncapped_page
 from ._watch_reconcile import directory_stamp
 from ._watch_state import RootScan, WatchState
@@ -100,7 +100,11 @@ def advance(
                 stats.skips["invalid_path"] += 1  # SQLite paths must be representable as UTF-8.
                 continue
             path = directory / name
-            reason, info = policy.check(path, parent_stat=st, markers=False)
+            probe_iwork = not tallying and path.suffix.lower() in _iwork.EXTENSIONS
+            if probe_iwork and quarantined(path):
+                stats.skips["quarantine"] += 1
+                continue
+            reason, info = policy.check(path, parent_stat=st, markers=False, probe_iwork=probe_iwork)
             if reason is not None or info is None:
                 if not tallying:
                     stats.skips[reason or "unreadable"] += 1
@@ -122,7 +126,7 @@ def advance(
                 continue
             if path.suffix.lower() in {".srt", ".vtt"}:
                 continue  # Embedded only as an approved dependency of a same-stem video.
-            if quarantined(path):
+            if not probe_iwork and quarantined(path):
                 stats.skips["quarantine"] += 1
                 continue
             if kind := classify(path):

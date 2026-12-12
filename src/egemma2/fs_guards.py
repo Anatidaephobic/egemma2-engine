@@ -16,6 +16,7 @@ from pathlib import Path
 from unicodedata import normalize
 from uuid import uuid4
 
+from . import _iwork
 from .chunking_v2 import should_skip_path
 
 PathLike = str | os.PathLike[str]
@@ -220,7 +221,7 @@ class WatchEligibility:
     def _is_excluded(self, folded: Path) -> bool:
         return folded in self._excluded_paths or any(folded.is_relative_to(p) for p in self._excluded_trees)
 
-    def _name_reason(self, path: Path) -> str | None:
+    def _name_reason(self, path: Path, *, allow_keynote_suffix: bool = False) -> str | None:
         folded = _folded_path(path)
         name = folded.name
         if self._is_excluded(folded):
@@ -243,7 +244,7 @@ class WatchEligibility:
             return "noindex"
         if name == "cachedir.tag":
             return "marker"
-        if should_skip_path(folded, scope=self.scope):
+        if should_skip_path(folded, scope=self.scope, allow_keynote_suffix=allow_keynote_suffix):
             return "path_rule"
         return None
 
@@ -303,6 +304,7 @@ class WatchEligibility:
     def check(
         self, path: PathLike, *, stat_result: os.stat_result | None = None,
         markers: bool = True, parent_stat: os.stat_result | None = None,
+        probe_iwork: bool = False,
     ) -> tuple[str | None, os.stat_result | None]:
         """Check paths before sniffing, extracting or constructing derived index work.
 
@@ -311,8 +313,10 @@ class WatchEligibility:
         approved metadata to avoid rechecking it and its ancestors. ``stat_result``
         must be entry metadata from lstat (or DirEntry.stat without following links).
         The returned stat is for the requested entry, not a blocked ancestor.
-        Set ``markers=False`` only for a metadata-only probe; a directory may still
-        be denied by its markers. Never pass paths with unresolved ``..`` segments.
+        Set ``markers=False`` only for entries of an already approved directory or
+        for metadata-only probes. ``probe_iwork`` allows a bounded format check on
+        a local regular iWork candidate after the filesystem and privacy guards.
+        Never pass paths with unresolved ``..`` segments.
         """
         path = _watch_path(path)
         if ".." in path.parts or not path.is_relative_to(self.root):
@@ -321,9 +325,12 @@ class WatchEligibility:
             return "container_root", None
         if "\0" in os.fspath(path):
             return "invalid_path", None
+        probe_iwork = probe_iwork and path != self.root and path.suffix.lower() in _iwork.EXTENSIONS
         if parent_stat is not None and path != self.root:
-            return self._check_entry(path, stat_result, markers=markers, parent_stat=parent_stat)
-        if reason := self._name_reason(path):
+            return self._check_entry(
+                path, stat_result, markers=markers, parent_stat=parent_stat, probe_iwork=probe_iwork,
+            )
+        if reason := self._name_reason(path, allow_keynote_suffix=probe_iwork):
             return reason, stat_result
 
         # Never resolve untrusted ancestors or stat a leaf through a denied directory.
@@ -335,6 +342,7 @@ class WatchEligibility:
                 current, stat_result if current == path else None, markers=markers,
                 parent_stat=previous if self.root in current.parents else None,
                 require_directory=current != path or current == self.root,
+                probe_iwork=probe_iwork and current == path,
             )
             if reason is not None:
                 return reason, info if current == path else None
@@ -343,9 +351,9 @@ class WatchEligibility:
 
     def _check_entry(
         self, path: Path, info: os.stat_result | None, *, markers: bool,
-        parent_stat: os.stat_result | None, require_directory: bool = False,
+        parent_stat: os.stat_result | None, require_directory: bool = False, probe_iwork: bool = False,
     ) -> tuple[str | None, os.stat_result | None]:
-        if reason := self._name_reason(path):
+        if reason := self._name_reason(path, allow_keynote_suffix=probe_iwork):
             return reason, info
         try:
             if info is None:
@@ -361,7 +369,13 @@ class WatchEligibility:
             if not directory:
                 if require_directory:
                     return "not_directory", info
-                return (None if stat.S_ISREG(mode) else "special"), info
+                if not stat.S_ISREG(mode):
+                    return "special", info
+                if probe_iwork and not (
+                    sys.platform == "darwin" and _iwork.is_iwork_archive(path, info=info, parent_info=parent_stat)
+                ):
+                    return ("path_rule" if path.suffix.lower() == ".key" else "unverified_iwork"), info
+                return None, info
             if reason := self._directory_reason(path):
                 return reason, info
             return (self._marker_reason(path, info) if markers else None), info
