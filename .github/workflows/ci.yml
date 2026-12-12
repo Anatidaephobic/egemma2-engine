@@ -57,6 +57,12 @@ jobs:
           # the browser has its own AppArmor profile, which the image's Chromium lacks. Lift the
           # block on this throwaway VM so the HTML test runs with the sandbox on.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # A fresh runner's first headless browser start builds its font cache and can take
+          # over 30 seconds, longer than the HTML render allows. Do that start here, once.
+          browser="$(command -v chromium || command -v google-chrome || true)"
+          if [ -n "$browser" ]; then
+            timeout 120 "$browser" --headless=new --disable-gpu --screenshot=/tmp/warm-up.png about:blank >/dev/null 2>&1 || true
+          fi
 
       # The locked Linux torch wheel bundles CUDA (several GB). CI has no GPU, so install
       # the CPU build from the PyTorch index instead; everything else resolves as usual.
@@ -72,11 +78,6 @@ jobs:
 
       - name: Show environment
         run: uv run --no-sync egemma2 info
-
-      - name: Probe browser render (temporary)
-        if: runner.os != 'macOS'
-        continue-on-error: true
-        run: uv run --no-sync python .github/debug_browser.py
 
       - name: Test (weight-free)
         run: uv run --no-sync pytest -q -m "not weights" -rs

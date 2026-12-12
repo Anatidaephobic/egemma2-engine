@@ -520,7 +520,9 @@ def test_html_renders_with_a_real_browser_and_no_network(tmp_path: Path) -> None
     assert not result["timed_out"] and len(result["images"]) == 2
     with Image.open(result["images"][0]) as first:
         assert first.size == (1280, 900)
-        assert first.convert("RGB").getpixel((10, 10)) == (204, 0, 0)  # rendered, scripts off
+        assert first.convert("RGB").getpixel((640, 450)) == (204, 0, 0)  # rendered
+    with Image.open(result["images"][1]) as second:
+        assert second.convert("RGB").getpixel((640, 800)) == (255, 255, 255)  # scripts off: not green
 
 
 def test_script_free_copy_blocks_scripts_before_the_page_starts(tmp_path: Path) -> None:
