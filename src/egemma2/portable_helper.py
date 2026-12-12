@@ -210,6 +210,21 @@ class OcrChain:
 
 # --- the client --------------------------------------------------------------------
 
+_SCREENSHOT_SETTLE = 5.0
+
+
+def _complete_png(path: Path) -> bool:
+    """True once the browser has finished writing the PNG (its IEND chunk is in place)."""
+    try:
+        with open(path, "rb") as handle:
+            if handle.read(8) != b"\x89PNG\r\n\x1a\n":
+                return False
+            handle.seek(-12, os.SEEK_END)
+            return handle.read(12)[4:8] == b"IEND"
+    except OSError:
+        return False
+
+
 def _no_screenshot_message(browser: Path, returncode: int, stderr: bytes | None) -> str:
     """Say why the browser wrote nothing, with the last lines it printed."""
     lines = [line.strip() for line in (stderr or b"").decode("utf-8", "replace").splitlines() if line.strip()]
@@ -423,7 +438,13 @@ class InProcessHelperClient:
                 )
             except subprocess.TimeoutExpired:
                 return {"images": images, "timed_out": True}
-            if not shot.is_file():
+            # Edge on Windows can hand the job to a child process and exit before the file lands.
+            settle = min(_SCREENSHOT_SETTLE, max(0.0, max(timeout_sec, _BROWSER_TIMEOUT_FLOOR)
+                                                 - (time.monotonic() - started)))
+            while not _complete_png(shot) and settle > 0:
+                time.sleep(0.1)
+                settle -= 0.1
+            if not _complete_png(shot):
                 raise RuntimeError(_no_screenshot_message(browser, result.returncode, result.stderr))
             with Image.open(shot) as full:
                 full = full.convert("RGB")

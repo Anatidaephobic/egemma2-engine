@@ -20,7 +20,7 @@ egemma2-engine runs on Linux with the PyTorch backend, the same one Windows uses
 |---|---|
 | PDF text, page count, rendering | pypdfium2 |
 | OCR | RapidOCR when the `linux-ocr` extra is installed, else the `tesseract` command, else none (text layers still index) |
-| HTML | Headless Chromium, Chrome, Edge or Brave with scripts off, an isolated profile and no network. `EGEMMA2_HTML_BROWSER` points at any other Chromium-family binary. As root, add `--no-sandbox` by setting `EGEMMA2_BROWSER_NO_SANDBOX=1` (it is added automatically when running as root) |
+| HTML | Headless Chromium, Chrome, Edge or Brave with scripts off, an isolated profile and no network. `EGEMMA2_HTML_BROWSER` points at any other Chromium-family binary. Running as root adds `--no-sandbox`, which Chromium requires there. On Ubuntu 23.10 and later, a Chromium without its own AppArmor profile can't start its sandbox; the snap and Google's `.deb` have one, and the error names the setting `EGEMMA2_BROWSER_NO_SANDBOX=1` for a machine you trust |
 | Power | `/sys/class/power_supply`: on battery when a system battery is discharging and no mains or USB supply is online. Mouse and headset batteries are ignored, and a desktop never reads as on battery |
 | Low power | `/sys/firmware/acpi/platform_profile` set to `low-power` |
 | Thermal | Each `/sys/class/thermal` zone against its own trip points: passive is fair, hot is serious, critical is critical. Serious and critical hold Watch, as on macOS |

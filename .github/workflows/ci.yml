@@ -53,6 +53,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends tesseract-ocr ffmpeg
+          # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox needs unless
+          # the browser has its own AppArmor profile, which the image's Chromium lacks. Lift the
+          # block on this throwaway VM so the HTML test runs with the sandbox on.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       # The locked Linux torch wheel bundles CUDA (several GB). CI has no GPU, so install
       # the CPU build from the PyTorch index instead; everything else resolves as usual.

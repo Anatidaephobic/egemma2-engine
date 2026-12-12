@@ -43,7 +43,7 @@ from .store import (
     TEXT_EXTENSIONS,
     VIDEO_EXTENSIONS,
 )
-from .store_v2 import DEFAULT_DB_V2_PATH, ChunkInput, StoreV2
+from .store_v2 import DEFAULT_DB_V2_PATH, ChunkInput, StoreV2, sqlite_int
 
 _TS_EXTENSIONS: frozenset[str] = frozenset({".ts", ".mts", ".m2ts"})
 _OFFICE_EPUB_EXTENSIONS: frozenset[str] = frozenset({".docx", ".pptx", ".xlsx", ".epub"})
@@ -481,7 +481,8 @@ def _discovered_file(
         return None, 0
     existing = store.get_file(path)
     if (existing is not None and existing.scope != policy.scope) or store._conn.execute(
-        "SELECT 1 FROM files WHERE dev=? AND ino=? AND scope<>? LIMIT 1", (st.st_dev, st.st_ino, policy.scope),
+        "SELECT 1 FROM files WHERE dev=? AND ino=? AND scope<>? LIMIT 1",
+            (sqlite_int(st.st_dev), sqlite_int(st.st_ino), policy.scope),
     ).fetchone():
         return None, 0  # An overlapping default scope must not publish code-only rows.
     kind = job.payload["kind"]
@@ -539,7 +540,7 @@ def _discovered_file(
     needs_embed = (
         existing is None
         or (existing.mtime, existing.size, existing.dev, existing.ino, existing.kind)
-        != (st.st_mtime, st.st_size, st.st_dev, st.st_ino, kind)
+        != (st.st_mtime, st.st_size, sqlite_int(st.st_dev), sqlite_int(st.st_ino), kind)
         or existing.info.get("watch_subtitles", []) != stamps
         or (helper_available and kind in {"html", "screenshot"} and not existing.info.get("watch_helper"))
     )
@@ -1586,7 +1587,7 @@ def run_watch_slice(
             fid = store.upsert_file(
                 dir_id=item.dir_id, path=path, dev=_GIST_DEV, ino=-item.dir_id, mtime=0.0,
                 size=len(gist.image_paths), kind="folder", scope=config.scope,
-                info={"watch_gist_key": key, "watch_dev": item.dev, "watch_gist_readme": readme}, _commit=False,
+                info={"watch_gist_key": key, "watch_dev": sqlite_int(item.dev), "watch_gist_readme": readme}, _commit=False,
             )
             _watch_reconcile.remember_file_vectors(store, fid)
             store._clear_file_chunks(fid)
@@ -1601,7 +1602,7 @@ def run_watch_slice(
         policy = policies[scan.root]
         reason, st = policy.check(parent)
         stamp = covered[1].get("stamp")
-        if reason or st is None or st.st_dev != device or _watch_reconcile.directory_stamp(st) != stamp:
+        if reason or st is None or sqlite_int(st.st_dev) != device or _watch_reconcile.directory_stamp(st) != stamp:
             return False
         existing = store.get_file(file_id)
         readme = existing.info.get("watch_gist_readme") if existing else None

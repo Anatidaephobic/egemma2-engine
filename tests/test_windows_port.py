@@ -428,3 +428,26 @@ def test_cached_snapshot_needs_weights_and_size_follows_links(monkeypatch, tmp_p
     assert cached_model_snapshot("org/model") == snap
     assert snapshot_size_bytes(snap) == 4096 + 2
 
+
+
+def test_stat_ids_wider_than_sqlite_integers_are_stored(tmp_path) -> None:
+    """Windows reports 64-bit volume serials (and ReFS 128-bit file ids) above SQLite's range."""
+    from egemma2.store_v2 import StoreV2, sqlite_int
+
+    serial = 10974387285115203278  # seen on a GitHub Windows runner's C: drive
+    assert sqlite_int(5) == 5 and sqlite_int(-1) == -1
+    assert sqlite_int(serial) == serial - (1 << 64)
+    assert sqlite_int((1 << 64) - 1) == -1
+    wide = (1 << 100) + 7
+    assert -(1 << 63) <= sqlite_int(wide) < (1 << 63) and sqlite_int(wide) == sqlite_int(wide)
+    store = StoreV2(tmp_path / "index.db")
+    try:
+        folder = tmp_path / "docs"
+        dir_id = store.upsert_directory(folder, "docs")
+        store.upsert_file(dir_id=dir_id, path=folder / "a.md", dev=serial, ino=wide, mtime=1.0, size=1,
+                          kind="text")
+        record = store.get_file(folder / "a.md")
+        assert (record.dev, record.ino) == (sqlite_int(serial), sqlite_int(wide))
+        assert store.reconcile_move(serial, wide, folder / "b.md", dir_id) == record.id
+    finally:
+        store.close()
