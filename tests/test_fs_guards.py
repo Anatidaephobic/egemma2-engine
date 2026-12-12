@@ -234,7 +234,8 @@ def test_watch_eligibility_denies_home_and_system_views_without_io(tmp_path):
         # A case variant of the home is another home only where names are case-sensitive;
         # on Windows it is the same folder.
         *(((homes / "current" / "Notes", "other_home"),) if sys.platform != "win32" else ()),
-        (home / "Library" / "Notes", "home_library"),
+        # App data in the home: ~/Library, or ~\AppData on Windows.
+        (home / ("AppData" if sys.platform == "win32" else "Library") / "Notes", "home_library"),
         (home / "Backups.backupdb" / "Notes", "backup"),
         (Path("/Volumes/.timemachine/Mac/Notes"), "backup"),
         # macOS system trees. On Windows these driveless paths are folders on the

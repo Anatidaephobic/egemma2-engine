@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
 import stat
@@ -12,7 +13,7 @@ from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from unicodedata import normalize
 from uuid import uuid4
 
@@ -149,65 +150,323 @@ _BACKUP_NAMES = frozenset({
 })
 # OS-installed trees and app/framework bundles. Skipped by default; Watch's
 # include_system opt-in (`--include-system`) indexes them like other folders.
-_SYSTEM_TREES = tuple(Path(path) for path in (
+_SYSTEM_TREES = tuple(PurePosixPath(path) for path in (
     "/system", "/library", "/applications", "/bin", "/sbin", "/usr", "/etc", "/private/etc",
 ))
 _SYSTEM_PACKAGE_SUFFIXES = frozenset({".app", ".bundle", ".framework", ".kext", ".pkg"})
 # Always skipped, even with include_system: device, network and firmlinked
 # duplicate views, plus root-only system databases, swap and root's home.
-_VIRTUAL_TREES = tuple(Path(path) for path in (
+_VIRTUAL_TREES = tuple(PurePosixPath(path) for path in (
     "/dev", "/.vol", "/network", "/net", "/proc", "/sys", "/system/volumes",
 ))
-_PRIVATE_SYSTEM_TREES = tuple(Path(path) for path in (
+_PRIVATE_SYSTEM_TREES = tuple(PurePosixPath(path) for path in (
     "/private/var/db", "/private/var/vm", "/private/var/root", "/var/db", "/var/root",
 ))
 SYSTEM_SKIP_REASONS = frozenset({"system_tree", "system_package"})
-_CONTAINER_ROOTS = frozenset(map(Path, (
+_CONTAINER_ROOTS = frozenset(map(PurePosixPath, (
     "/", "/users", "/home", "/volumes", "/mnt", "/media", "/private", "/private/var", "/var",
 )))
-# Windows folders that exist on every NTFS volume and are never personal files.
+# Names that Windows puts on every NTFS volume, at any depth, and that never hold
+# personal files: recycle bins, restore points, setup and upgrade staging, Office
+# install caches, and the paging, hibernation and crash-dump files. Applied on every
+# platform, so a Windows disk mounted on a Mac is treated the same way.
 _WINDOWS_PRIVATE_NAMES = frozenset({
     "$recycle.bin", "system volume information", "$winreagent", "config.msi", "$sysreset",
-    "$windows.~bt", "$windows.~ws", "msocache",
+    "$windows.~bt", "$windows.~ws", "$getcurrent", "msocache",
+    "pagefile.sys", "hiberfil.sys", "swapfile.sys", "dumpstack.log", "dumpstack.log.tmp",
 })
+# Folders directly under any Windows volume root. The OS keeps old installs, the
+# recovery image and performance logs there: never personal.
+_WINDOWS_VOLUME_PRIVATE_NAMES = frozenset({"windows.old", "recovery", "perflogs"})
+# Installed software under any volume root, so D:\Program Files counts like
+# C:\Program Files. WindowsApps, WpSystem and XboxGames are where the Store and Xbox
+# app install to when a second drive is chosen.
+_WINDOWS_VOLUME_SYSTEM_NAMES = frozenset({
+    "windows", "program files", "program files (x86)", "windowsapps", "wpsystem", "xboxgames",
+})
+# Installed software at any depth: every Steam library keeps its games in steamapps.
+_WINDOWS_INSTALL_NAMES = frozenset({"steamapps"})
+# Device and volume namespaces (\\.\PhysicalDrive0, \\?\Volume{...}, \\?\GLOBALROOT)
+# and WSL's Linux file systems. The first are raw devices or second names for a
+# volume; the second hold a Linux system our Windows rules don't describe, behind a
+# slow network file system. Prefixes are folded and checked after \\?\C:\ and
+# \\?\UNC\ have been rewritten to their ordinary forms.
+_WINDOWS_DEVICE_PREFIXES = ("\\\\.\\", "\\\\?\\", "\\\\wsl$\\", "\\\\wsl.localhost\\")
+# Known folders that system_tree and the user folders follow on Windows, read with
+# SHGetKnownFolderPath so a relocated install is found even when the environment
+# variables were changed for this process.
+_KNOWN_FOLDERS = {
+    "windows": "F38BF404-1D43-42F2-9305-67DE0B28FC23",
+    "program_files": "905E63B6-C1BF-494E-B29C-65B732D3D21A",
+    "program_files_x86": "7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E",
+    "program_data": "62AB5D82-FDC1-4DC3-A9DD-070D1D495D97",
+    "user_profiles": "0762D272-C50A-4BB0-A382-697DCD729B80",
+    "public": "DFDF76A2-C82A-4D63-906A-5644AC457385",
+}
 
 
-def windows_system_trees(env: dict[str, str] | None = None) -> dict[str, tuple[str, ...]]:
-    """Folded Windows paths for the OS install, private system data and container roots.
+def known_folder_path(guid: str) -> str | None:
+    """Return a Windows known folder's path, or None off Windows or on failure."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from uuid import UUID
 
-    Pure string work over ``ntpath`` so it can be tested on any platform.
+    try:
+        shell32 = ctypes.WinDLL("shell32")
+        ole32 = ctypes.WinDLL("ole32")
+        shell32.SHGetKnownFolderPath.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p),
+        ]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        guid_buf = (ctypes.c_ubyte * 16).from_buffer_copy(UUID(guid).bytes_le)
+        out = ctypes.c_wchar_p()
+        if shell32.SHGetKnownFolderPath(ctypes.byref(guid_buf), 0, None, ctypes.byref(out)) != 0:
+            return None
+        try:
+            return out.value or None
+        finally:
+            ole32.CoTaskMemFree(ctypes.cast(out, ctypes.c_void_p))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _windows_known_folders() -> dict[str, str]:
+    found = {key: known_folder_path(guid) for key, guid in _KNOWN_FOLDERS.items()}
+    return {key: path for key, path in found.items() if path}
+
+
+def windows_system_trees(
+    env: dict[str, str] | None = None, known_folders: dict[str, str] | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Folded Windows paths for the OS install, private system data, containers and homes.
+
+    Pure string work over ``ntpath`` so it can be tested on any platform. Paths come
+    from both the environment and, on Windows, the known-folder API; either one is
+    enough to mark a folder. Pass ``known_folders={}`` to use the environment alone.
     """
-    import ntpath
-
     env = dict(os.environ if env is None else env)
+    known = dict(_windows_known_folders() if known_folders is None else known_folders)
     drive = (env.get("SystemDrive") or "C:").rstrip("\\/")
 
     def fold(*paths: str | None) -> tuple[str, ...]:
         out = []
         for path in paths:
             if path:
-                out.append(normalize("NFC", ntpath.normpath(path).casefold()))
+                out.append(_windows_fold(normalize("NFC", ntpath.normpath(path).casefold())))
         return tuple(dict.fromkeys(out))
 
+    user_parents = fold(known.get("user_profiles"), drive + "\\Users")
     return {
         "system": fold(
-            env.get("SystemRoot") or env.get("windir") or drive + "\\Windows",
-            env.get("ProgramFiles") or drive + "\\Program Files",
-            env.get("ProgramFiles(x86)") or drive + "\\Program Files (x86)",
+            env.get("SystemRoot") or env.get("windir") or drive + "\\Windows", known.get("windows"),
+            env.get("ProgramFiles") or drive + "\\Program Files", known.get("program_files"),
+            env.get("ProgramFiles(x86)") or drive + "\\Program Files (x86)", known.get("program_files_x86"),
             env.get("ProgramW6432"),
-            env.get("ProgramData") or drive + "\\ProgramData",
+            env.get("ProgramData") or drive + "\\ProgramData", known.get("program_data"),
         ),
-        "private": fold(drive + "\\Recovery", drive + "\\Windows.old", drive + "\\PerfLogs",
-                        drive + "\\Users\\Default", drive + "\\Users\\Public\\AppData"),
-        "containers": fold(drive + "\\", drive + "\\Users"),
+        "private": fold(
+            drive + "\\Recovery", drive + "\\Windows.old", drive + "\\PerfLogs",
+            *(ntpath.join(parent, "Default") for parent in user_parents),
+            *(ntpath.join(parent, "Public", "AppData") for parent in user_parents),
+        ),
+        "containers": fold(drive + "\\", *user_parents),
+        "user_parents": user_parents,
+        "shared": fold(known.get("public"), *(ntpath.join(parent, "Public") for parent in user_parents)),
     }
 
 
-if sys.platform == "win32":  # pragma: no cover - exercised on Windows
-    _WIN_TREES = windows_system_trees()
-    _SYSTEM_TREES = _SYSTEM_TREES + tuple(map(Path, _WIN_TREES["system"]))
-    _PRIVATE_SYSTEM_TREES = _PRIVATE_SYSTEM_TREES + tuple(map(Path, _WIN_TREES["private"]))
-    _CONTAINER_ROOTS = _CONTAINER_ROOTS | frozenset(map(Path, _WIN_TREES["containers"]))
+def _windows_fold(text: str) -> str:
+    """Rewrite a folded Windows path the way Win32 would read it.
+
+    ``\\\\?\\C:\\x`` is ``C:\\x`` and ``\\\\?\\UNC\\host\\share`` is ``\\\\host\\share``.
+    Win32 drops trailing dots and spaces from every name, so ``C:\\Windows.`` and
+    ``C:\\Windows `` both open ``C:\\Windows``. Other device paths stay as they are.
+    """
+    text = text.replace("/", "\\")
+    if text.startswith("\\\\?\\unc\\"):
+        text = "\\\\" + text[len("\\\\?\\unc\\"):]
+    elif text.startswith(("\\\\?\\", "\\\\.\\")) and text[5:6] == ":" and text[4:5].isalpha():
+        text = text[4:]
+    drive, rest = ntpath.splitdrive(text)
+    if drive.startswith(("\\\\?\\", "\\\\.\\")):
+        return text
+    names = rest.split("\\")
+    return drive + "\\".join(name if name in {".", ".."} else name.rstrip(" .") for name in names)
+
+
+@dataclass(frozen=True)
+class GuardTables:
+    """Which folders Watch refuses on one platform: folded paths and names, no I/O.
+
+    One table set is built per platform (``posix_tables()``, ``windows_tables()``)
+    and can be passed to ``WatchEligibility`` or ``PathRules`` on any machine, so the
+    Windows decisions are testable on macOS and Linux.
+    """
+
+    flavour: type[PurePath]
+    system_trees: tuple[PurePath, ...]  # system_tree, lifted by include_system
+    virtual_trees: tuple[PurePath, ...]  # virtual_tree, never lifted
+    private_trees: tuple[PurePath, ...]  # private_system, never lifted
+    container_roots: frozenset[PurePath]  # container_root, never a Watch root
+    user_parents: frozenset[PurePath]  # folders that hold user homes
+    home_private: tuple[str, ...] = ("library",)  # home_library, under the current home
+    shared_trees: tuple[PurePath, ...] = ()  # homes shared by every user (Windows Public)
+    private_names: frozenset[str] = _WINDOWS_PRIVATE_NAMES  # private_system, any depth
+    install_names: frozenset[str] = frozenset()  # system_tree, any depth
+    volume_system_names: frozenset[str] = frozenset()  # system_tree, under a volume root
+    volume_private_names: frozenset[str] = frozenset()  # private_system, under a volume root
+    device_prefixes: tuple[str, ...] = ()  # virtual_tree, by folded prefix
+
+    @property
+    def windows(self) -> bool:
+        return self.flavour is PureWindowsPath
+
+    def fold(self, path: PathLike) -> PurePath:
+        # Denials should not depend on a volume's case or Unicode normalization behavior.
+        text = normalize("NFC", os.fspath(path).casefold())
+        return self.flavour(_windows_fold(text) if self.windows else text)
+
+
+def posix_tables() -> GuardTables:
+    return GuardTables(
+        flavour=PurePosixPath,
+        system_trees=_SYSTEM_TREES,
+        virtual_trees=_VIRTUAL_TREES,
+        private_trees=_PRIVATE_SYSTEM_TREES,
+        container_roots=_CONTAINER_ROOTS,
+        user_parents=frozenset(map(PurePosixPath, ("/users", "/home"))),
+    )
+
+
+def windows_tables(
+    env: dict[str, str] | None = None, known_folders: dict[str, str] | None = None,
+) -> GuardTables:
+    trees = windows_system_trees(env, known_folders)
+    flavour = PureWindowsPath
+    return GuardTables(
+        flavour=flavour,
+        system_trees=tuple(map(flavour, trees["system"])),
+        virtual_trees=(),
+        private_trees=tuple(map(flavour, trees["private"])),
+        container_roots=frozenset(map(flavour, trees["containers"])),
+        user_parents=frozenset(map(flavour, trees["user_parents"])),
+        home_private=("appdata",),
+        shared_trees=tuple(map(flavour, trees["shared"])),
+        install_names=_WINDOWS_INSTALL_NAMES,
+        volume_system_names=_WINDOWS_VOLUME_SYSTEM_NAMES,
+        volume_private_names=_WINDOWS_VOLUME_PRIVATE_NAMES,
+        device_prefixes=_WINDOWS_DEVICE_PREFIXES,
+    )
+
+
+_platform_tables: GuardTables | None = None
+
+
+def platform_tables() -> GuardTables:
+    """The tables for this machine, built once."""
+    global _platform_tables
+    if _platform_tables is None:
+        _platform_tables = windows_tables() if sys.platform == "win32" else posix_tables()
+    return _platform_tables
+
+
+class PathRules:
+    """The I/O-free half of WatchEligibility: which locations are refused, and why.
+
+    ``path`` and ``home`` are absolute paths in the tables' flavour (a real ``Path``
+    on this machine, or a ``PureWindowsPath`` in a test on another one).
+    """
+
+    def __init__(
+        self, tables: GuardTables, home: PathLike, *, include_system: bool = False,
+        excluded_paths: Collection[PurePath] = frozenset(), excluded_trees: Collection[PurePath] = (),
+    ) -> None:
+        self.tables = tables
+        self.include_system = include_system
+        self.home = tables.flavour(home)
+        self._folded_home = tables.fold(home)
+        self._home_private = tuple(self._folded_home / name for name in tables.home_private)
+        anchor = tables.flavour(self._folded_home.anchor)
+        self._user_parents = (tables.user_parents | {self._folded_home.parent}) - {anchor}
+        self._excluded_paths = frozenset(excluded_paths)
+        self._excluded_trees = tuple(excluded_trees)
+
+    def is_excluded(self, folded: PurePath) -> bool:
+        return folded in self._excluded_paths or any(folded.is_relative_to(p) for p in self._excluded_trees)
+
+    def is_container(self, root: PathLike) -> bool:
+        folded = self.tables.fold(root)
+        return folded in self.tables.container_roots or (
+            # Any bare drive or share root, such as D:\ or \\nas\share, is a container on Windows.
+            bool(folded.drive) and folded == self.tables.flavour(folded.anchor)
+        )
+
+    def _inside_home(self, path: PathLike, folded: PurePath) -> bool:
+        # Windows names are case-insensitive and may be spelled \\?\C:\...; compare
+        # folded forms there. Elsewhere a case variant of the home is another folder.
+        if self.tables.windows:
+            return folded.is_relative_to(self._folded_home)
+        return self.tables.flavour(path).is_relative_to(self.home)
+
+    def name_reason(self, path: PathLike, *, scope: str = "personal", allow_keynote_suffix: bool = False) -> str | None:
+        tables = self.tables
+        folded = tables.fold(path)
+        parts = folded.parts
+        if tables.windows and ":" in os.fspath(folded)[len(folded.drive):]:
+            return "invalid_path"  # A named stream (name:stream) is not a folder or file name.
+        if self.is_excluded(folded):
+            return "excluded"
+        if _BACKUP_NAMES.intersection(parts) or any(part.startswith("com.apple.timemachine.") for part in parts):
+            return "backup"
+        if any(folded.is_relative_to(p) for p in tables.virtual_trees) or (
+            tables.device_prefixes and (os.fspath(folded) + "\\").startswith(tables.device_prefixes)
+        ):
+            return "virtual_tree"
+        top = parts[1] if len(parts) > 1 and folded.drive else None
+        if (any(folded.is_relative_to(p) for p in tables.private_trees)
+                or tables.private_names.intersection(parts) or top in tables.volume_private_names):
+            return "private_system"
+        if not self.include_system and (
+            any(folded.is_relative_to(p) for p in tables.system_trees)
+            or top in tables.volume_system_names or tables.install_names.intersection(parts)
+        ):
+            return "system_tree"
+        if any(folded.is_relative_to(p) for p in self._home_private):
+            return "home_library"
+        if (not self._inside_home(path, folded) and any(p in folded.parents for p in self._user_parents)
+                and not any(folded.is_relative_to(p) for p in tables.shared_trees)):
+            return "other_home"
+        if folded.name.endswith(".noindex"):
+            return "noindex"
+        if folded.name == "cachedir.tag":
+            return "marker"
+        if should_skip_path(folded.as_posix(), scope=scope, allow_keynote_suffix=allow_keynote_suffix):
+            return "path_rule"
+        return None
+
+
+def _long_path_name(path: str) -> str:
+    """Expand 8.3 short names (C:\\PROGRA~1) on Windows; the longest existing prefix only."""
+    if sys.platform != "win32":  # pragma: no cover - Windows only
+        return path
+    import ctypes
+
+    get_long = ctypes.WinDLL("kernel32").GetLongPathNameW
+    get_long.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    get_long.restype = ctypes.c_uint32
+    head, tail = path, ""
+    while True:
+        size = get_long(head, None, 0)
+        if size:
+            buf = ctypes.create_unicode_buffer(size)
+            if get_long(head, buf, size):
+                return ntpath.join(buf.value, tail) if tail else buf.value
+        parent, name = ntpath.split(head)
+        if not name or parent == head:
+            return path
+        head, tail = parent, ntpath.join(name, tail) if tail else name
 
 
 def _watch_path(path: PathLike) -> Path:
@@ -220,22 +479,19 @@ def _watch_path(path: PathLike) -> Path:
     # gives us temporary directories. For other paths keep entry identity intact.
     if sys.platform == "darwin" and path.parts[:2] in {("/", "var"), ("/", "tmp"), ("/", "etc")}:
         path = Path("/private", *path.parts[1:])
+    if sys.platform == "win32" and "~" in os.fspath(path):
+        path = Path(_long_path_name(os.fspath(path)))
     return path
 
 
-def _folded_path(path: Path) -> Path:
-    # Denials should not depend on a volume's case or Unicode normalization behavior.
-    return Path(normalize("NFC", os.fspath(path).casefold()))
-
-
-def _configured_exclusions(paths: Iterable[PathLike]) -> frozenset[Path]:
-    excluded: set[Path] = set()
+def _configured_exclusions(tables: GuardTables, paths: Iterable[PathLike]) -> frozenset[PurePath]:
+    excluded: set[PurePath] = set()
     for name in paths:
         path = _watch_path(name)
-        excluded.add(_folded_path(path))
+        excluded.add(tables.fold(path))
         # A configured DB/state path may use an alias; deny the actual location as well.
         try:
-            excluded.add(_folded_path(path.resolve()))
+            excluded.add(tables.fold(path.resolve()))
         except (OSError, RuntimeError):
             pass
     return frozenset(excluded)
@@ -252,64 +508,34 @@ class WatchEligibility:
 
     ``include_system`` lifts only the OS-tree (``system_tree``) and app/framework
     bundle (``system_package``) rules. Container roots, virtual and private
-    system trees, ``~/Library``, other homes, backups, secrets, markers and
-    document packages stay excluded.
+    system trees, ``~/Library`` (``~\\AppData`` on Windows), other homes,
+    backups, secrets, markers and document packages stay excluded. The location
+    rules come from ``tables`` (this platform's by default); see ``PathRules``.
     """
 
     def __init__(
         self, root: PathLike, scope: str = "personal", excluded_paths: Iterable[PathLike] = (),
         excluded_trees: Iterable[PathLike] = (), *, home: PathLike | None = None,
-        include_system: bool = False,
+        include_system: bool = False, tables: GuardTables | None = None,
     ) -> None:
+        self.tables = platform_tables() if tables is None else tables
         self.root = _watch_path(root)
         self.scope = scope
         self.include_system = include_system
         self._home = _watch_path(Path.home() if home is None else home)
-        self._home_library = _folded_path(self._home / "Library")
-        # Windows keeps per-user app data, caches and browser profiles here.
-        self._home_appdata = _folded_path(self._home / "AppData")
-        self._home_parents = {Path("/users"), Path("/home"), _folded_path(self._home.parent)} - {Path("/")}
-        folded_root = _folded_path(self.root)
-        self._root_is_container = folded_root in _CONTAINER_ROOTS or (
-            # Any bare drive root, such as D:, is a container on Windows.
-            bool(folded_root.drive) and folded_root == Path(folded_root.anchor)
+        self._excluded_paths = _configured_exclusions(self.tables, excluded_paths)
+        self._excluded_trees = _configured_exclusions(self.tables, excluded_trees)
+        self.rules = PathRules(
+            self.tables, self._home, include_system=include_system,
+            excluded_paths=self._excluded_paths, excluded_trees=self._excluded_trees,
         )
-        self._excluded_paths = _configured_exclusions(excluded_paths)
-        self._excluded_trees = _configured_exclusions(excluded_trees)
+        self._root_is_container = self.rules.is_container(self.root)
 
-    def _is_excluded(self, folded: Path) -> bool:
-        return folded in self._excluded_paths or any(folded.is_relative_to(p) for p in self._excluded_trees)
+    def _is_excluded(self, folded: PurePath) -> bool:
+        return self.rules.is_excluded(folded)
 
     def _name_reason(self, path: Path, *, allow_keynote_suffix: bool = False) -> str | None:
-        folded = _folded_path(path)
-        name = folded.name
-        if self._is_excluded(folded):
-            return "excluded"
-        if _BACKUP_NAMES.intersection(folded.parts) or any(
-            part.startswith("com.apple.timemachine.") for part in folded.parts
-        ):
-            return "backup"
-        if any(folded.is_relative_to(p) for p in _VIRTUAL_TREES):
-            return "virtual_tree"
-        if any(folded.is_relative_to(p) for p in _PRIVATE_SYSTEM_TREES) or _WINDOWS_PRIVATE_NAMES.intersection(
-            folded.parts
-        ):
-            return "private_system"
-        if not self.include_system and any(folded.is_relative_to(p) for p in _SYSTEM_TREES):
-            return "system_tree"
-        if folded.is_relative_to(self._home_library) or (
-            sys.platform == "win32" and folded.is_relative_to(self._home_appdata)
-        ):
-            return "home_library"
-        if not path.is_relative_to(self._home) and any(p in folded.parents for p in self._home_parents):
-            return "other_home"
-        if name.endswith(".noindex"):
-            return "noindex"
-        if name == "cachedir.tag":
-            return "marker"
-        if should_skip_path(folded, scope=self.scope, allow_keynote_suffix=allow_keynote_suffix):
-            return "path_rule"
-        return None
+        return self.rules.name_reason(path, scope=self.scope, allow_keynote_suffix=allow_keynote_suffix)
 
     def _directory_reason(self, path: Path) -> str | None:
         suffix = path.suffix.lower()
@@ -337,7 +563,7 @@ class WatchEligibility:
                 continue
             if name == ".noindex":
                 return "noindex"
-            if self._is_excluded(_folded_path(marker)):
+            if self._is_excluded(self.tables.fold(marker)):
                 return "excluded"
             if marker_info.st_dev != info.st_dev:
                 return "mount"
@@ -422,7 +648,7 @@ class WatchEligibility:
             if info is None:
                 info = _fsio.lstat(path)
             mode = info.st_mode
-            if stat.S_ISLNK(mode):
+            if _fsio._is_link_like(info):  # symlinks and Windows junctions
                 return "symlink", info
             if _entry_is_dataless(path, info):
                 return "dataless", info

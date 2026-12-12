@@ -25,6 +25,10 @@ IS_WINDOWS = sys.platform == "win32"
 DirRef = Union[int, str]
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+# Reparse tags with this bit are "name surrogates": they point at another name,
+# like symlinks, junctions (mount points) and WSL symlinks. Cloud-file placeholders
+# (OneDrive, Dropbox, iCloud) are reparse points too, but they are the file itself.
+_REPARSE_TAG_NAME_SURROGATE = 0x20000000
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
@@ -33,9 +37,17 @@ _O_NOINHERIT = getattr(os, "O_NOINHERIT", 0)
 
 
 def _is_link_like(info: os.stat_result) -> bool:
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
-    )
+    """Symlinks, junctions and other name-surrogate reparse points.
+
+    Cloud placeholders are not links; the dataless rules decide those. A reparse
+    point whose tag is unknown is treated as a link.
+    """
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if not getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    tag = getattr(info, "st_reparse_tag", 0)
+    return not tag or bool(tag & _REPARSE_TAG_NAME_SURROGATE)
 
 
 _STAT_EXTRA_FIELDS = (

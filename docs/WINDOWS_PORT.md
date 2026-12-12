@@ -53,7 +53,7 @@ On Apple Silicon nothing changes: the dependency markers still install only `mlx
 | Directory change stamps from `stat` | Live LastWriteTime and ChangeTime read from a directory handle (`_fsio.lstat`), because a by-name stat can return the parent index's lazily updated copy. NTFS stamps times from the ~15.6 ms system tick, so `_fsio.lstat` only returns directory times at least 50 ms old (it waits out the rest), like git's racily-clean rule; a change just after a checkpoint then always moves the stamp |
 | APFS directory cookies for resumable discovery | Ordinal paging on local NTFS/ReFS; other filesystems are reported as partial, as on macOS |
 | iCloud dataless files | OneDrive / cloud placeholders (`RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN`, `OFFLINE`) are skipped, never hydrated |
-| `/System`, `/Library`, `~/Library`, bundles | `C:\Windows`, `Program Files`, `ProgramData`, `$Recycle.Bin`, `System Volume Information`, `~/AppData`, other users' profiles |
+| `/System`, `/Library`, `~/Library`, bundles | `C:\Windows`, `Program Files` on any drive, `ProgramData`, `~\AppData`, other users' profiles, device and WSL paths; see [Folders Watch refuses on Windows](#folders-watch-refuses-on-windows) |
 | `host_statistics` CPU ticks | `GetSystemTimes` |
 | IOKit power, Low Power Mode, thermal state | `GetSystemPowerStatus` (AC line, battery saver). Windows has no public thermal signal, so CPU load and battery saver stand in |
 | Swift helper: Vision OCR | `Windows.Media.Ocr` through `winrt`, falling back to RapidOCR |
@@ -66,6 +66,41 @@ On Apple Silicon nothing changes: the dependency markers still install only `mlx
 
 `egemma2 watch --setup` writes the task XML to `%LOCALAPPDATA%\egemma2\egemma2-watch.xml` and prints the `schtasks /Create /TN egemma2-watch /XML …` command. It never registers the task itself. `--setup --dry-run --json` prints the plan without writing anything. Run `egemma2 watch --dry-run` on your roots first.
 
+## Folders Watch refuses on Windows
+
+Watch decides from the path alone first (no disk access), then checks each folder's own entry. The rules live in `fs_guards.GuardTables`: `windows_tables()` builds them from the environment and the known-folder API, `posix_tables()` keeps the macOS and Linux rules exactly as they were, and `PathRules` applies either set on any machine. That is what lets `tests/test_fs_guards_windows.py` check the Windows decisions on a Mac or in Linux CI; its last seven tests run only on Windows, against the real folders.
+
+Paths are compared the way Win32 reads them: case-folded, `/` and `\` alike, `\\?\C:\` and `\\.\C:\` read as `C:\`, `\\?\UNC\host\share` as `\\host\share`, trailing dots and spaces dropped from each name (`C:\Windows.` opens `C:\Windows`), and 8.3 short names (`C:\PROGRA~1`) expanded. A name with a colon after the drive (`file:stream`) is refused as `invalid_path`.
+
+| Folder or pattern | Reason code | Lifted by | Why |
+|---|---|---|---|
+| Any volume or share root (`C:\`, `D:\`, `\\nas\share`), the profiles folder (`C:\Users`) | `container_root` | never | Watching a whole disk or every profile is never what's meant; pick a folder inside |
+| `%SystemRoot%`, `Program Files`, `Program Files (x86)`, `ProgramData` (environment and known folders, so a moved install still counts) | `system_tree` | `--include-system` | Installed by the OS or apps, not written by you |
+| `Windows`, `Program Files`, `Program Files (x86)`, `WindowsApps`, `WpSystem`, `XboxGames` directly under any drive; any `steamapps` folder | `system_tree` | `--include-system` | Apps and games installed to a second drive; game assets would flood the index |
+| `~\AppData` (Roaming, Local, LocalLow, so also `Local\Programs` and `Local\Microsoft\WindowsApps`) | `home_library` | never | App settings, caches, browser and mail profiles. Roaming holds credentials and tokens too, so none of it is lifted |
+| Other folders in `C:\Users` (or the relocated profiles folder) | `other_home` | never | Other people's files |
+| `C:\Users\Public` | allowed | | Shared with every account on purpose; `Public\AppData` stays refused |
+| `C:\Users\Default` | `private_system` | never | Template for new accounts |
+| `Windows.old`, `Recovery`, `PerfLogs` under any drive | `private_system` | never | Old installs, the recovery image and OS logs |
+| `$Recycle.Bin`, `System Volume Information`, `$WINDOWS.~BT`, `$WINDOWS.~WS`, `$WinREAgent`, `$SysReset`, `$GetCurrent`, `Config.Msi`, `MSOCache`, `pagefile.sys`, `hiberfil.sys`, `swapfile.sys`, `DumpStack.log` at any depth | `private_system` | never | Recycle bins, restore points, upgrade staging and memory files. Also applied on macOS to Windows disks |
+| `\\.\…`, `\\?\Volume{…}`, `\\?\GLOBALROOT\…` (shadow copies) | `virtual_tree` | never | Raw devices or a second name for a volume already reachable by its drive letter |
+| `\\wsl$\…`, `\\wsl.localhost\…` | `virtual_tree` | never | A Linux file system behind a slow network share, with system folders these rules don't describe. Run egemma2 inside WSL for those files |
+| Symlinks and junctions, including the legacy ones (`Documents and Settings`, `~\My Documents`, `~\Application Data`) | `symlink` | never | They point at folders Watch reaches by their real path; the legacy ones loop and deny listing |
+| Cloud placeholders that aren't on this PC (OneDrive and other sync apps) | `dataless` | never | Reading one downloads it. Files kept on the device are indexed as usual |
+| A different volume mounted inside the root | `mount` | never | Choose it as its own root |
+
+Shared rules apply on Windows as on macOS: `.noindex` and `CACHEDIR.TAG` markers, hidden and build folders, secrets such as `.env` and `.key`, and Watch's own database and state folders (`excluded`).
+
+### Proposed override layout (not built yet)
+
+Today only `--include-system` exists, and it lifts `system_tree` and macOS app bundles together. Everything marked "never" above stays fixed in code, whatever the flags say, and so do your own `.noindex` markers. A proposal for the liftable rest:
+
+1. **Keep one switch, add `--exclude`.** `--include-system` as it is, plus a repeatable `--exclude PATH` that always wins. Smallest change; still all-or-nothing for installed software.
+2. **Two categories (suggested).** A repeatable `--include {system,apps}`: `system` is the OS itself (`C:\Windows`, `ProgramData`; `/System`, `/usr`, `/Library`), `apps` is installed software (`Program Files` on any drive, Store and Steam libraries; `/Applications` and `.app`/`.framework` bundles). `--include-system` stays as shorthand for both, so existing scheduled tasks keep working, and `--exclude PATH` always wins. The dry-run notice would name the flag that lifts each skip. Costs one new reason code (`app_tree`).
+3. **Per-folder allow list.** `--allow PATH` lifts the liftable rules only under that folder, for example one vendor's manuals in `Program Files`. Most precise, but harder to reason about; could follow option 2 later.
+
+`~\AppData` is deliberately in none of these. If a specific app folder there is wanted (a notes app's vault, say), that is a case for option 3 with its own review.
+
 ## What is verified
 
 All of this ran on Linux in the cloud. Hugging Face model downloads were blocked there, so a tiny random EmbeddingGemma 2 checkpoint (`tests/_tiny_torch_model.py`) stood in for the real weights.
@@ -73,6 +108,7 @@ All of this ran on Linux in the cloud. Hugging Face model downloads were blocked
 - **Both backends, full weight-free suite:** the same results as `main` on Linux. The only failures are the two that already fail on Linux (`swiftc` missing; an APFS-only timed discovery test).
 - **`tests/test_engine_torch.py`** (8 tests): text with MRL and batch invariance, early-exit text probe matching the mid-pass tap, images with pre-resize, audio probe tap matching the audio-only path, silence skip, interleaved text + image, and video through PyAV.
 - **`tests/test_windows_port.py`** (23 pass on Linux, 3 Windows-only skips): backend choice, power/idle maths, task XML, setup plan, system folders, OneDrive placeholders, ordinal paging resume, locks, PDF rendering with pypdfium2, NumPy probe pooling.
+- **`tests/test_fs_guards_windows.py`** (85 pass on Linux, 7 Windows-only skips): every row of the folder table above, relocated installs, exclusions, the unchanged macOS rules, and how reparse points are classified.
 - **NumPy vs MLX probe pooling:** identical to within 1e-6.
 - **CLI end to end on the torch backend:** `info`, `embed`, `probe-text`, `watch` (one slice over a small folder) and `search` all worked.
 
@@ -81,6 +117,7 @@ All of this ran on Linux in the cloud. Hugging Face model downloads were blocked
 - **Real Windows APIs:** `LockFileEx`, `GetSystemTimes`, `GetSystemPowerStatus`, idle time, volume checks, the Documents known folder, Windows OCR, headless Edge rendering, and registering the task with `schtasks`. Their tests skip off Windows.
 - **Real weights:** cosine parity between `google/embeddinggemma-2` on PyTorch and `mlx-community/embeddinggemma-2-8bit` on MLX. The probes were already checked at Layer 2 on Colab (16/16), but full embeddings on this code path were not.
 - **CUDA:** device choice, bf16 speed and memory, and the Watch memory budget on a GPU.
+- **OneDrive folders:** placeholders are reparse points; only links and junctions are now refused as links, so a OneDrive folder kept on the PC should index. This follows the documented reparse-tag bits and has not run against a real OneDrive folder.
 - **Long paths** beyond 260 characters when long-path support is off.
 
 ## Suggested first run on a Windows PC
