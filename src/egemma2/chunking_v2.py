@@ -27,7 +27,7 @@ _SKIP_NAMES = frozenset({
     "tokenizer.json", "tokenizer_config.json", "package-lock.json", "bun.lock", "yarn.lock",
     "pnpm-lock.yaml", "uv.lock", "cargo.lock", "id_rsa", "id_ed25519", ".npmrc", ".netrc",
 })
-_SKIP_SUFFIXES = (".min.js", ".min.mjs", ".min.css", ".pem", ".key", ".p12", ".pfx", ".kdbx", ".m4p")
+_SKIP_SUFFIXES = (".min.js", ".min.mjs", ".min.css", ".pem", ".p12", ".pfx", ".kdbx", ".m4p")
 _CODE_SUFFIXES = frozenset({
     ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".rs", ".swift",
     ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".go", ".php", ".rb", ".cs", ".kt",
@@ -39,13 +39,16 @@ _SAVED_HTML = re.compile(
 )
 
 
-def should_skip_path(rel_path: str | PurePosixPath, *, scope: str = "personal") -> bool:
-    """Check path-based artifact exclusions before the caller opens a file."""
+def should_skip_path(
+    rel_path: str | PurePosixPath, *, scope: str = "personal", allow_keynote_suffix: bool = False,
+) -> bool:
+    """Check filename rules; deferring `.key` alone does not authorize reading its text."""
     path = PurePosixPath(rel_path)
     name = path.name.lower()
     parents = tuple(part.lower() for part in path.parts[:-1])
     return (
         name in _SKIP_NAMES or name.startswith(".env") or name.endswith(_SKIP_SUFFIXES)
+        or (name.endswith(".key") and not allow_keynote_suffix)
         or any(pair == ("gen", "schemas") for pair in zip(parents, parents[1:]))
         or (scope == "code" and name.partition(".")[0] in {"license", "notice"})
     )
@@ -164,7 +167,6 @@ class _Span:
     end: int
     breadcrumb: str = ""
     section: int = 0
-    atomic: bool = False
 
 
 _HEADING = re.compile(r"^ {0,3}(#{1,4})(?:[ \t]+(.*)|[ \t]*)$")
@@ -265,7 +267,7 @@ _JSON_WS = re.compile(r"[ \t\r\n]*")
 def _json_records(source: _Source) -> tuple[Iterable[_Span], bool]:
     """Parse top-level array elements without reserializing their source text."""
     text = source.text
-    whole = [_Span(0, len(text), atomic=True)]
+    whole = [_Span(0, len(text))]
     start = _JSON_WS.match(text).end()
     if not text.startswith("[", start):
         return whole, False  # A top-level object/scalar is one record.
@@ -277,7 +279,7 @@ def _json_records(source: _Source) -> tuple[Iterable[_Span], bool]:
     try:
         while True:
             _, end = decode(text, pos)
-            records.append(_Span(pos, end, atomic=True))
+            records.append(_Span(pos, end))
             pos = _JSON_WS.match(text, end).end()
             if text.startswith("]", pos) and _JSON_WS.match(text, pos + 1).end() == len(text):
                 return records, True
@@ -480,14 +482,16 @@ def _merge_blocks(
 def chunk_text(
     text: str, rel_path: str | PurePosixPath, *, model_id: str, dim: int,
     scope: str = "personal", saved_html: bool = False, size_bytes: int | None = None,
+    verified_iwork: bool = False,
 ) -> list[TextChunk]:
     """Chunk decoded input by its path role and build the exact embedding prompts.
 
     Set ``saved_html`` for exports/reports with no recognizable save-tool marker.
     ``size_bytes`` is the original HTML size if known, otherwise use UTF-8 size.
-    Call ``should_skip_path`` separately to avoid reading excluded artifacts at all.
+    Call ``should_skip_path`` separately to avoid reading excluded artifacts.
+    Set ``verified_iwork`` only for already-extracted text from a verified iWork document.
     """
-    if should_skip_path(rel_path, scope=scope) or not text.strip():
+    if should_skip_path(rel_path, scope=scope, allow_keynote_suffix=verified_iwork) or not text.strip():
         return []
     path = PurePosixPath(rel_path)
     label = path.as_posix()
@@ -513,7 +517,7 @@ def chunk_text(
         if suffix == ".json":
             blocks, array = _json_records(source)
         elif suffix in {".jsonl", ".ndjson"}:
-            blocks = (_Span(a, b, atomic=True) for a, b, line in source.lines() if line.strip())
+            blocks = (_Span(a, b) for a, b, line in source.lines() if line.strip())
         elif code:
             blocks = _code_blocks(source, suffix)
         else:
@@ -522,13 +526,15 @@ def chunk_text(
     chunks: list[TextChunk] = []
     for block in _merge_blocks(blocks, overhead=2 if array else 0, merge_symbols=code):
         raw = source.text[block.start:block.end]
-        splits = (fastcdc_spans(raw) if len(raw) > MAX_CHARS and not block.atomic
-                  else [(0, len(raw))])
+        # Keep small array records valid JSON and preserve their existing keys.
+        # Oversized records are raw text fragments, not synthetic JSON arrays.
+        oversized = len(raw) + (2 if array else 0) > MAX_CHARS
+        splits = fastcdc_spans(raw) if oversized else ((0, len(raw)),)
         title = f"{label} > {block.breadcrumb}" if block.breadcrumb else label
         key_seed = hashlib.sha256(f"{_KEY_PREFIX}{model_id}|d{dim}|title: {title} | text: ".encode())
         for left, right in splits:
             body = raw[left:right]
-            if array:
+            if array and not oversized:
                 body = f"[{body}]"
             key = key_seed.copy()
             key.update(body.encode())

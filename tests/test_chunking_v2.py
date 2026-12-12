@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 
 import pytest
 
-from egemma2.chunking_v2 import chunk_text, fastcdc_spans, should_skip_path
+from egemma2.chunking_v2 import MAX_CHARS, chunk_text, fastcdc_spans, should_skip_path
 
 
 def chunks(text, path="notes.md", **kwargs):
@@ -75,13 +75,36 @@ def test_json_array_groups_whole_records_and_tracks_source_lines():
     assert all(len(c.body) <= 1800 for c in result)
 
 
-def test_jsonl_keeps_long_records_and_blank_line_locations():
-    entries = [json.dumps({"message": label * size}) for label, size in (("x", 4300), ("b", 12), ("c", 14))]
-    result = chunks(entries[0] + "\n\n" + "\n".join(entries[1:]), "records.jsonl")
-    assert [c.body.splitlines() for c in result] == [[entries[0]], entries[1:]]
-    assert [(c.loc_start, c.loc_end) for c in result] == [(1, 1), (3, 4)]
-    [single] = chunks(entries[0], "record.json")
-    assert single.body == entries[0]
+@pytest.mark.parametrize("suffix", ["jsonl", "ndjson"])
+def test_long_json_lines_are_bounded_with_full_coverage_and_stable_neighbors(suffix):
+    long = json.dumps({"message": "Español 日本語 🚀 " * 1700}, ensure_ascii=False)
+    short = '\n'.join(['{"message": "first"}', '{"message": "second"}'])
+    path = f"records.{suffix}"
+    *fragments, tail = chunks(long + "\n\n" + short, path)
+    assert len(fragments) > 1
+    assert all(0 < len(c.body) <= MAX_CHARS and c.loc_start == c.loc_end == 1 for c in fragments)
+    assert "".join(c.body for c in fragments) == long + "\n"
+    assert (tail.loc_start, tail.loc_end) == (3, 4)
+    assert tail.chunk_key == chunks(short, path)[0].chunk_key
+
+
+def test_long_json_object_is_bounded_without_dropping_bytes():
+    record = json.dumps({"message": "abcdefghijklmnopqrstuvwxyz " * 5000})
+    result = chunks(record, "record.json")
+    assert len(result) > 1 and max(len(c.body) for c in result) <= MAX_CHARS
+    assert "".join(c.body for c in result) == record
+
+
+@pytest.mark.parametrize("extra", [0, 1, 7000])
+def test_json_array_limit_counts_brackets_and_preserves_neighbor_record_keys(extra):
+    path = "array.json"
+    record = '"' + 'x' * (MAX_CHARS - 4 + extra) + '"'
+    short = '{"message":"small"}'
+    *large, tail = chunks(f"[{record},\n{short}]", path)
+    assert max(len(c.body) for c in large) <= MAX_CHARS
+    assert "".join(c.body for c in large) == (record if extra else f"[{record}]")
+    assert tail.body == f"[{short}]"
+    assert tail.chunk_key == chunks(f"[{short}]", path)[0].chunk_key
 
 
 def test_malformed_json_is_not_misidentified_as_array_records():

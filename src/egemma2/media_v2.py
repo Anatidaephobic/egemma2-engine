@@ -29,7 +29,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 from PIL import Image
 
-from . import fs_guards
+from . import chunking_v2, fs_guards
 
 PathLike = fs_guards.PathLike
 FrameImage = Image.Image | np.ndarray
@@ -359,19 +359,27 @@ class PdfPageRoute:
     prompt_text: str
     needs_ocr: bool
     run_text_probe: bool
+    text_continuation: tuple[str, ...] = ()
 
 
 def route_pdf_page(
     page_text: str, *, page_number: int, has_visual_layout: bool = False, min_text_chars: int = 80,
 ) -> PdfPageRoute:
-    """Route already-extracted PDF text; rendering and OCR are caller work."""
+    """Route a page, keeping only the first text fragment with its rendered image."""
     text = page_text.strip()
     if len(text) < min_text_chars:
         return PdfPageRoute(page_number, "image", _IMAGE_TOKEN, needs_ocr=True, run_text_probe=False)
+    tail: tuple[str, ...] = ()
+    if len(text) > chunking_v2.MAX_CHARS:
+        spans = chunking_v2.fastcdc_spans(text)
+        _, first_end = next(spans)
+        tail = tuple(text[start:end] for start, end in spans)
+        text = text[:first_end]
     if has_visual_layout:
         return PdfPageRoute(page_number, "composite_vision", f"{text} {_IMAGE_TOKEN}",
-                            needs_ocr=False, run_text_probe=True)
-    return PdfPageRoute(page_number, "text", text, needs_ocr=False, run_text_probe=True)
+                            needs_ocr=False, run_text_probe=True, text_continuation=tail)
+    return PdfPageRoute(page_number, "text", text, needs_ocr=False, run_text_probe=True,
+                        text_continuation=tail)
 
 
 # Native archives are read in place, never expanded on disk. Cap both archive
