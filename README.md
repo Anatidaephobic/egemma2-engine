@@ -102,6 +102,8 @@ With no paths, `egemma2 watch` scans `~/Documents`, not `/`. On local APFS, Watc
 
 `--dry-run` previews filesystem eligibility with the same time limit, in a throwaway database. It does not open the configured index or extraction journal, load the model, or save a checkpoint for a real run. Watch’s JSON separates roots complete, partial, or skipped (`roots_complete`, `roots_partial`, `roots_skipped`) from queued work, skip reasons, discovery time, and embedded chunk counts. A timed-out run with no embeddings is not necessarily done finding files.
 
+On macOS, Watch and `index --deep` can search text from single-file iWork documents with an IWA archive layout, as well as legacy Keynote archives with `index.apxl`. They use the built-in iWork Spotlight importer on a temporary copy in test mode, which does not add the document to the Spotlight index. Private keys and unrecognized `.key` files still stay out of the index. Directory packages, encrypted archives, and files the native importer cannot read remain unsupported. The ZIP check caps both the file size and the expanded ZIP contents at 128 MiB.
+
 macOS system folders (`/System`, `/Library`, `/Applications`, `/usr`, `/bin`, `/sbin`, `/etc`) and app/framework bundles (`.app`, `.framework`, `.bundle`, `.kext`, `.pkg`) are skipped by default. Human-readable output says how many were skipped. `--include-system` indexes them like any other folder. Turning it off again stops new system-file indexing but does not remove system files already in the index. Even with that flag, Watch never indexes device, network, or duplicate APFS volume views; private system databases, swap, or root's home; `~/Library`; other users' homes; backups; document packages; or known secrets and caches. Unsupported filesystems are reported as partial in a timed run; an explicitly uncapped run can use a slower filesystem walk.
 
 Watch indexes the opening chunks first and backfills the rest as time and system conditions allow. If other work is using most of the Mac’s CPU capacity, Watch pauses indexing and checks again within the same time limit. If the Mac stays busy, Watch reports that the slice was deferred; a later run can resume any saved progress. Watch stops on battery by default (`--on-battery` opts in), in Low Power Mode, or under serious/critical thermal pressure.
@@ -134,9 +136,11 @@ The client can call `search(query, modalities, scope, top_k, group_by_file)` and
 ### 7. On-Demand Local HTTP Server (OpenAI-Compatible + Multimodal)
 
 ```bash
-# Lazy-loads on first request (~70 MB idle) and auto-unloads after 5 min of inactivity
+# Load the model on demand; release weights after 5 minutes of inactivity.
 egemma2 serve --port 8174 --idle-timeout 300
 ```
+
+An idle timeout or `POST /v1/unload` releases the MLX model weights and clears the MLX cache. The tokenizer and any loaded processor stay in host memory for reuse until server shutdown, so idle memory after inference can be higher than at a cold start.
 
 OpenAI-compatible `/v1/embeddings` call:
 
@@ -165,7 +169,7 @@ curl -s http://127.0.0.1:8174/v1/embeddings/multimodal \
   }'
 ```
 
-Release unified RAM immediately whenever you want (standalone probe endpoints are also exposed on `POST /v1/text/probe` and `POST /v1/audio/probe`):
+The following example calls the standalone text probe, then releases the model weights on demand. Standalone audio probing is also available at `POST /v1/audio/probe`.
 
 ```bash
 curl -s http://127.0.0.1:8174/v1/text/probe \
