@@ -10,8 +10,12 @@ from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-import mlx.core as mx
 import numpy as np
+
+try:  # MLX on Apple Silicon; NumPy arrays (from the PyTorch backend) work everywhere.
+    import mlx.core as mx
+except ImportError:  # pragma: no cover - depends on platform
+    mx = None  # type: ignore[assignment]
 
 TextLabel = str
 TEXT_LID_CLASSES = (
@@ -212,6 +216,17 @@ def pool_text_windows(
     n = int(body_hidden.shape[0])
     if n == 0:
         raise ValueError("Cannot pool a text with no valid body tokens")
+    if isinstance(body_hidden, np.ndarray):
+        x = body_hidden.astype(np.float32)
+        if n <= single_window_max or n <= window_tokens:
+            pooled = x.mean(axis=0)[None, :]
+        else:
+            tail = n - window_tokens
+            starts = list(range(0, tail + 1, hop_tokens))
+            if starts[-1] != tail:
+                starts.append(tail)
+            pooled = np.stack([x[s : s + window_tokens].mean(axis=0) for s in starts])
+        return pooled / np.maximum(np.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12)
     x = body_hidden.astype(mx.float32)
     if n <= single_window_max or n <= window_tokens:
         pooled = x.mean(axis=0)[None, :]
@@ -396,6 +411,11 @@ class TextLinearProbe:
 
     def window_probabilities_from_features(self, window_features: mx.array) -> mx.array:
         """Evaluate (K, D) pooled window features into (K, C) softmax probabilities."""
+        if isinstance(window_features, np.ndarray):
+            logits = window_features.astype(np.float32) @ self.w_eff.T + self.b_eff
+            shifted = logits - logits.max(axis=-1, keepdims=True)
+            exp = np.exp(shifted)
+            return (exp / exp.sum(axis=-1, keepdims=True)).astype(np.float32)
         w_t, b = self._device_head
         return mx.softmax(window_features.astype(mx.float32) @ w_t + b, axis=-1)
 

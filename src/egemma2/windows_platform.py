@@ -31,6 +31,47 @@ def _local_app_data() -> Path:
     return Path(base) if base else Path.home() / "AppData" / "Local"
 
 
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16), ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+# FOLDERID_Documents, {FDD39AD0-238F-46AF-ADB4-6C85480369C7}.
+_FOLDERID_DOCUMENTS = (0xFDD39AD0, 0x238F, 0x46AF, (0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7))
+
+
+def documents_dir() -> Path:
+    """Return the user's Documents folder, following OneDrive or Group Policy redirection.
+
+    On Windows, Known Folder Move often relocates Documents to
+    ``%OneDrive%\\Documents``, so ``~/Documents`` may not exist. Elsewhere this is
+    ``~/Documents``.
+    """
+    fallback = Path.home() / "Documents"
+    if sys.platform != "win32":
+        return fallback
+    try:
+        guid = _GUID(*_FOLDERID_DOCUMENTS[:3], (ctypes.c_ubyte * 8)(*_FOLDERID_DOCUMENTS[3]))
+        shell32 = ctypes.WinDLL("shell32")
+        ole32 = ctypes.WinDLL("ole32")
+        shell32.SHGetKnownFolderPath.argtypes = [
+            ctypes.POINTER(_GUID), ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p),
+        ]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        out = ctypes.c_wchar_p()
+        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) != 0:
+            return fallback
+        try:
+            return Path(out.value) if out.value else fallback
+        finally:
+            ole32.CoTaskMemFree(ctypes.cast(out, ctypes.c_void_p))
+    except (AttributeError, OSError):
+        return fallback
+
+
 DEFAULT_TASK_XML = _local_app_data() / "egemma2" / f"{DEFAULT_TASK_NAME}.xml"
 DEFAULT_LOG_DIR = _local_app_data() / "egemma2" / "logs"
 
@@ -179,13 +220,15 @@ def render_task_xml(
 def build_setup_plan(
     *,
     task_xml_path: fs_guards.PathLike = DEFAULT_TASK_XML,
-    watch_paths: Iterable[fs_guards.PathLike] = (Path.home() / "Documents",),
+    watch_paths: Iterable[fs_guards.PathLike] | None = None,
     db_path: fs_guards.PathLike = Path.home() / ".local/share/egemma2/index_v2.db",
     task_name: str = DEFAULT_TASK_NAME,
 ) -> dict[str, Any]:
     """Return the scheduled-task definition and instructions; never registers anything."""
     xml_path = Path(task_xml_path).expanduser().absolute()
     db = Path(db_path).expanduser().absolute()
+    if watch_paths is None:
+        watch_paths = (documents_dir(),)
     roots = [str(Path(path).expanduser().absolute()) for path in watch_paths]
     # Task Scheduler does not inherit a virtualenv's PATH; pin the console script.
     found = shutil.which("egemma2")

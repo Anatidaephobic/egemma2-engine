@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-import mlx.core as mx
+try:  # The probes run on MLX arrays on Apple Silicon and NumPy arrays under the PyTorch backend.
+    import mlx.core as mx
+except ImportError:
+    mx = None
 import numpy as np
 import pytest
 
@@ -22,6 +25,13 @@ from egemma2.text_probe import (
     prefix_token_count,
     split_task_prefix,
 )
+
+ARRAY_KINDS = ["numpy"] + (["mlx"] if mx is not None else [])
+
+
+def as_array(kind, x):
+    return mx.array(x) if kind == "mlx" else x
+
 
 
 @pytest.fixture(scope="module")
@@ -94,12 +104,13 @@ def row(**values: float) -> np.ndarray:
         (120, [0, 32, 56]),
     ],
 )
-def test_pool_text_windows_and_posteriors(lid_probe: TextLinearProbe, n: int, starts: list[int]):
+@pytest.mark.parametrize("kind", ARRAY_KINDS)
+def test_pool_text_windows_and_posteriors(lid_probe: TextLinearProbe, n: int, starts: list[int], kind: str):
     x = np.random.default_rng(789).normal(size=(n, 512)).astype(np.float32)
     slices = [x] if n <= 80 else [x[s : s + 64] for s in starts]
     means = np.stack([s.mean(axis=0) for s in slices])
     means /= np.maximum(np.linalg.norm(means, axis=-1, keepdims=True), 1e-12)
-    pooled_mx = pool_text_windows(mx.array(x))
+    pooled_mx = pool_text_windows(as_array(kind, x))
     np.testing.assert_allclose(np.asarray(pooled_mx), means, atol=1e-6, rtol=1e-5)
 
     logits = means @ lid_probe.w_eff.T + lid_probe.b_eff
@@ -107,7 +118,7 @@ def test_pool_text_windows_and_posteriors(lid_probe: TextLinearProbe, n: int, st
     exp = np.exp(logits)
     probs_ref = exp / exp.sum(axis=1, keepdims=True)
     np.testing.assert_allclose(
-        np.asarray(lid_probe.window_probabilities(mx.array(x))),
+        np.asarray(lid_probe.window_probabilities(as_array(kind, x))),
         probs_ref,
         atol=1e-6,
         rtol=1e-5,

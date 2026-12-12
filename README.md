@@ -2,6 +2,8 @@
 
 An ultralight, local-first **multimodal embeddings engine** for Apple Silicon (macOS) powered by **Google EmbeddingGemma 2** and **Apple MLX**.
 
+> **Windows:** this branch adds a PyTorch backend and Windows versions of Watch's file, power and scheduling code. Apple Silicon still uses MLX with no PyTorch. See [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) for install steps, what changed and what is still untested on real Windows hardware.
+
 Maps **text, code, images, audio, video, and interleaved combinations** into one shared 768-dimensional vector space—with **zero PyTorch**, **selective modality loading**, and **Matryoshka dimension truncation**.
 
 **v0.2.0** adds chunk-level SQLite indexing, hybrid keyword and vector search, time-bounded background indexing on macOS, and a read-only stdio MCP server. The v0.1 single-vector index and on-demand OpenAI-compatible HTTP server are still available.
@@ -87,7 +89,9 @@ egemma2 search "quarterly revenue" --db ~/.local/share/egemma2/index.db
 
 The default database paths are `~/.local/share/egemma2/index_v2.db` for `index --deep`, `watch`, `context`, and `mcp`, and `~/.local/share/egemma2/index.db` for plain `index`. Without `--db`, `search` prefers the v0.2 index when present, otherwise falls back to v0.1 unless v0.2 is required. `--deep` does not overwrite or convert a v0.1 index; re-index the source directories into a separate database. Pass `--db` to use a custom index consistently across commands.
 
-### 5. Time-Bounded Background Indexing (macOS)
+### 5. Time-Bounded Background Indexing (macOS; Windows on the `windows-port` branch)
+
+On Windows, Watch uses Task Scheduler instead of a LaunchAgent, skips OneDrive placeholders and Windows system folders, and replaces the Swift helper with pypdfium2, Windows OCR and headless Edge. See [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md#scheduled-watch-on-windows).
 
 ```bash
 # Preview discovery without modifying the configured index or watch state

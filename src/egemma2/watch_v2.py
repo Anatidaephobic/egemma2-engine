@@ -207,7 +207,11 @@ class PhaseEmbedder(Protocol):
 
 
 class _MLXPhaseEmbedder:
-    """Lazy Apple Silicon MLX embedder enforcing single-tower phase isolation."""
+    """Lazy embedder enforcing single-tower phase isolation.
+
+    The name is historical: it wraps whichever backend `egemma2.engine` picked
+    (MLX on Apple Silicon, PyTorch on Windows and Linux).
+    """
 
     def __init__(self, model_id: str) -> None:
         self.model_id = model_id
@@ -278,7 +282,13 @@ class _MLXPhaseEmbedder:
             if path.is_file():
                 with path.open("rb") as source:
                     probes[name] = hashlib.file_digest(source, "sha256").hexdigest()
-        return version("mlx-vlm"), probes
+        from .engine_common import BACKEND
+
+        if BACKEND == "mlx":
+            return version("mlx-vlm"), probes
+        # Vectors from different backends/precisions differ slightly, so the
+        # parity key names the backend; an index built on a Mac re-embeds here.
+        return f"torch-{version('torch')}+transformers-{version('transformers')}", probes
 
     def unload(self) -> None:
         if self._engine is not None and self._engine.is_loaded:
@@ -296,6 +306,11 @@ class _MLXPhaseEmbedder:
 
 
 def _default_apply_mlx_caps(memory_limit_bytes: int, cache_limit_bytes: int) -> None:
+    """Cap MLX unified memory per phase. PyTorch has no equivalent process-wide cap; no-op there."""
+    from .engine_common import BACKEND
+
+    if BACKEND != "mlx":
+        return
     import mlx.core as mx
 
     mx.set_memory_limit(memory_limit_bytes)

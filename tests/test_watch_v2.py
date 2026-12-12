@@ -1912,6 +1912,7 @@ def test_watch_reuses_active_phase_across_consecutive_same_phase_batches(tmp_pat
 
 
 def test_embedding_engine_caches_fast_tokenizer_and_processor_across_internal_reloads(monkeypatch, tmp_path):
+    pytest.importorskip("mlx_vlm", reason="MLX backend test")
     from types import SimpleNamespace
     import mlx.core as mx
     from mlx_vlm import embedding_loader, utils as mlx_utils
@@ -2068,6 +2069,7 @@ def test_watch_phase_order_records_text_after_pass2_vision(tmp_path, monkeypatch
 
 
 def test_text_probe_tap_evaluates_long_sequences_early_when_checkpointing(monkeypatch):
+    pytest.importorskip("mlx_vlm", reason="MLX backend test")
     import mlx.core as mx
     from egemma2 import engine as engine_mod
     from egemma2.text_probe import TEXT_TAP_LAYER

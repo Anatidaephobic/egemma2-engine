@@ -78,13 +78,49 @@ def _add_media_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _default_watch_root() -> Path:
+    """~/Documents, or the redirected Documents known folder on Windows."""
+    from .windows_platform import documents_dir
+
+    return documents_dir()
+
+
+def _peak_fields(mem: dict[str, Any]) -> dict[str, Any]:
+    """Peak memory for JSON output; MLX keeps its historical `mlx_peak_mb` key too."""
+    peak = mem.get("peak_mb", mem.get("mlx_peak_mb"))
+    fields: dict[str, Any] = {"peak_mb": peak}
+    if "mlx_peak_mb" in mem:
+        fields["mlx_peak_mb"] = mem["mlx_peak_mb"]
+    return fields
+
+
+def _backend_label() -> str:
+    from . import engine_common
+
+    if engine_common.BACKEND == "mlx":
+        import mlx.core as mx
+
+        return f"Apple MLX ({mx.default_device()})"
+    from .engine_torch import pick_device, pick_dtype
+
+    import torch
+
+    try:
+        device = pick_device()
+        dtype = str(pick_dtype(device)).replace("torch.", "")
+    except (RuntimeError, ValueError) as exc:
+        return f"PyTorch {torch.__version__} (device error: {exc})"
+    name = torch.cuda.get_device_name(0) if device.startswith("cuda") else device
+    return f"PyTorch {torch.__version__} ({name}, {dtype})"
+
+
 def _cmd_pull(args: argparse.Namespace) -> int:
-    from mlx_vlm.utils import get_model_path
+    from .engine import resolve_local_model_path
 
     model_id = resolve_model_id(args.model)
     t0 = time.perf_counter()
     print(f"Downloading / verifying {model_id} ...", file=sys.stderr)
-    path = get_model_path(model_id)
+    path = resolve_local_model_path(model_id)
     total_bytes = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
     elapsed = time.perf_counter() - t0
     print(
@@ -125,8 +161,6 @@ def _index_stats(db_path: Path) -> Optional[dict[str, Any]]:
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
-    import mlx.core as mx
-
     model_id = resolve_model_id(args.model)
     hf_cache = Path.home() / ".cache" / "huggingface" / "hub"
     repo_slug = "models--" + model_id.replace("/", "--")
@@ -155,7 +189,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
     payload = {
         "engine": "egemma2-engine",
-        "backend": f"Apple MLX ({mx.default_device()})",
+        "backend": _backend_label(),
         "platform": f"{platform.system()} {platform.machine()}",
         "ffmpeg": shutil.which("ffmpeg"),
         "default_model": model_id,
@@ -163,6 +197,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
         "cached_size_mb": cached_mb,
         "model_aliases": MODEL_ALIASES,
         "mrl_dimensions": list(MRL_DIMS),
+        "modality_modes_note": (
+            "RAM figures are for the MLX 8-bit weights; the PyTorch backend uses bf16 (about 2x) on GPU "
+            "or fp32 (about 4x) on CPU."
+        ),
         "modality_modes": {
             "text_probe_only": "Early-exit L02 text classifier only (~158 MB RAM in 8-bit)",
             "text": "Text & code only (~280 MB RAM in 8-bit)",
@@ -277,7 +315,7 @@ def _cmd_embed(args: argparse.Namespace) -> int:
                         "model": engine.model_id,
                         "active_mode": engine.active_mode,
                         "elapsed_ms": elapsed_ms,
-                        "mlx_peak_mb": mem["mlx_peak_mb"],
+                        **_peak_fields(mem),
                     },
                     indent=2,
                 )
@@ -290,7 +328,7 @@ def _cmd_embed(args: argparse.Namespace) -> int:
                 "active_mode": engine.active_mode,
                 "shape": list(vecs.shape),
                 "elapsed_ms": elapsed_ms,
-                "mlx_peak_mb": mem["mlx_peak_mb"],
+                **_peak_fields(mem),
                 "norms": [round(float(np.linalg.norm(v)), 6) for v in vecs],
                 "preview_first_8": [[round(float(x), 5) for x in v[:8]] for v in vecs],
                 "items": meta_list,
@@ -498,7 +536,7 @@ def _cmd_index(args: argparse.Namespace) -> int:
             "skipped_unchanged": skipped,
             "errors": errors,
             "elapsed_seconds": elapsed,
-            "mlx_peak_mb": mem["mlx_peak_mb"],
+            **_peak_fields(mem),
             **store.stats(),
         }
         print(json.dumps(result, indent=2))
@@ -841,7 +879,7 @@ def _cmd_probe_audio(args: argparse.Namespace) -> int:
                 {
                     "model": engine.model_id,
                     "elapsed_ms": elapsed_ms,
-                    "mlx_peak_mb": mem["mlx_peak_mb"],
+                    **_peak_fields(mem),
                     "items": items,
                 },
                 indent=2,
@@ -849,7 +887,7 @@ def _cmd_probe_audio(args: argparse.Namespace) -> int:
         )
         return 0
 
-    print(f"Audio Probe ({engine.model_id}::audio_tower | {elapsed_ms} ms | peak {mem['mlx_peak_mb']} MB)\n")
+    print(f"Audio Probe ({engine.model_id}::audio_tower | {elapsed_ms} ms | peak {_peak_fields(mem)['peak_mb']} MB)\n")
     for row in items:
         gate_str = "EN_ONLY" if row["is_pure_english_speech"] else (
             "HAS_EN" if row["has_english_speech"] else "NO_EN"
@@ -913,7 +951,7 @@ def _cmd_probe_text(args: argparse.Namespace) -> int:
                     "model": engine.model_id,
                     "active_mode": mem["active_mode"],
                     "elapsed_ms": elapsed_ms,
-                    "mlx_peak_mb": mem["mlx_peak_mb"],
+                    **_peak_fields(mem),
                     "items": items,
                 },
                 indent=2,
@@ -921,7 +959,7 @@ def _cmd_probe_text(args: argparse.Namespace) -> int:
         )
         return 0
 
-    print(f"Text Probe ({engine.model_id}::L02 | {elapsed_ms} ms | peak {mem['mlx_peak_mb']} MB)\n")
+    print(f"Text Probe ({engine.model_id}::L02 | {elapsed_ms} ms | peak {_peak_fields(mem)['peak_mb']} MB)\n")
     for row in items:
         gate_str = "EN_ONLY" if row["is_pure_english_prose"] else (
             "HAS_EN" if row["has_english_prose"] else "NO_EN"
@@ -986,7 +1024,11 @@ def _system_skip_notice(skips: dict[str, int], include_system: bool) -> str | No
     if include_system or not counts:
         return None
     detail = ", ".join(f"{reason}={n}" for reason, n in counts.items())
-    return (f"Skipped system files ({detail}): macOS system folders and app/framework bundles are "
+    what = (
+        "Windows, Program Files and ProgramData folders" if sys.platform == "win32"
+        else "macOS system folders and app/framework bundles"
+    )
+    return (f"Skipped system files ({detail}): {what} are "
             "excluded by default. Pass --include-system to index them.")
 
 
@@ -995,9 +1037,25 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 
     from .watch_v2 import WatchConfig, preview_watch, run_watch_slice
 
-    roots = tuple(Path(p).expanduser().absolute() for p in (args.paths or [str(Path.home() / "Documents")]))
+    roots = tuple(Path(p).expanduser().absolute() for p in (args.paths or [str(_default_watch_root())]))
     db_path = Path(args.db).expanduser().resolve()
     state_dir = Path(args.state_dir).expanduser().resolve()
+
+    if args.setup and sys.platform == "win32":
+        from .windows_platform import build_setup_plan as build_windows_plan
+        from .windows_platform import write_task_xml
+
+        plan = build_windows_plan(watch_paths=list(roots), db_path=db_path)
+        if not args.dry_run:
+            # Writes the task definition only; registering it is left to the user (see instructions).
+            plan["task_xml_written"] = str(write_task_xml(plan))
+        if args.json:
+            print(json.dumps({k: v for k, v in plan.items() if k != "task_xml"}, indent=2, default=str))
+        else:
+            print(f"egemma2 scheduled task plan (dry_run={args.dry_run}): {plan['task_xml_path']}")
+            for step in plan["instructions"]:
+                print(f"  - {step}")
+        return 0
 
     if args.setup:
         from .macos_helper import build_setup_plan, compile_helper_app
@@ -1082,7 +1140,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="egemma2",
-        description="Ultralight local Apple Silicon (MLX) multimodal embeddings engine powered by EmbeddingGemma 2.",
+        description="Local multimodal embeddings engine powered by EmbeddingGemma 2 "
+                    "(Apple MLX on Apple Silicon, PyTorch on Windows and Linux).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1248,7 +1307,7 @@ def build_parser() -> argparse.ArgumentParser:
     # watch
     default_watch_state = Path.home() / ".local" / "share" / "egemma2" / "watch_state"
     p_watch = sub.add_parser("watch", help="Run a throttled three-phase, two-pass v0.2 background indexing slice.")
-    p_watch.add_argument("paths", nargs="*", default=[str(Path.home() / "Documents")], help="Root directory/directories to scan.")
+    p_watch.add_argument("paths", nargs="*", default=[str(_default_watch_root())], help="Root directory/directories to scan.")
     p_watch.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     p_watch.add_argument("--state-dir", default=str(default_watch_state), help="Quarantine & extraction journal directory.")
     p_watch.add_argument("--scope", choices=["personal", "code"], default="personal", help="Indexing scope (default: personal).")
@@ -1261,10 +1320,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--on-battery", action="store_true", help="Allow indexing while running on battery power.")
     p_watch.add_argument(
         "--include-system", action="store_true",
-        help="Index macOS system folders (/System, /Library, /Applications, /usr, ...) and app/framework bundles, "
-             "which are skipped by default. Secrets, caches, ~/Library and device/backup trees stay excluded.",
+        help="Index OS folders (macOS: /System, /Library, /Applications, /usr and app bundles; Windows: "
+             "C:\\Windows, Program Files, ProgramData), which are skipped by default. Secrets, caches, "
+             "~/Library, AppData and device/backup trees stay excluded.",
     )
-    p_watch.add_argument("--setup", action="store_true", help="Generate/compile Egemma2Helper.app and LaunchAgent setup.")
+    p_watch.add_argument("--setup", action="store_true", help="macOS: generate/compile Egemma2Helper.app and the LaunchAgent. "
+                              "Windows: write a Task Scheduler definition and print how to register it.")
     p_watch.add_argument("--dry-run", action="store_true", help="Print plan or scan counts without mutating index or host.")
     p_watch.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_watch.set_defaults(func=_cmd_watch)
