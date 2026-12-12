@@ -427,7 +427,7 @@ def test_linux_browser_command_drops_the_sandbox_only_when_needed(monkeypatch, t
     assert tuple(client._browser_args()) == ("--no-sandbox",)
     cmd = portable_helper.browser_command(Path("chromium"), tmp_path / "a.html", tmp_path / "a.png",
                                           tmp_path / "p", height=900, extra_args=("--no-sandbox",))
-    assert "--no-sandbox" in cmd and "--blink-settings=scriptEnabled=false" in cmd and cmd[-1].startswith("file:")
+    assert "--no-sandbox" in cmd and cmd[-1].startswith("file:")
 
 
 def test_find_browser_honours_the_override(monkeypatch, tmp_path: Path) -> None:
@@ -521,6 +521,21 @@ def test_html_renders_with_a_real_browser_and_no_network(tmp_path: Path) -> None
     with Image.open(result["images"][0]) as first:
         assert first.size == (1280, 900)
         assert first.convert("RGB").getpixel((10, 10)) == (204, 0, 0)  # rendered, scripts off
+
+
+def test_script_free_copy_blocks_scripts_before_the_page_starts(tmp_path: Path) -> None:
+    folder = tmp_path / "site dir"
+    folder.mkdir()
+    page = folder / "page.html"
+    page.write_bytes(b"\xef\xbb\xbf  <!DOCTYPE html><script>x()</script><img src='a.png'>")
+    out = portable_helper.script_free_copy(page, tmp_path / "copy.html").read_bytes()
+    assert out.startswith(b"\xef\xbb\xbf  <!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\"")
+    assert b"script-src 'none'" in out and out.index(b"Content-Security") < out.index(b"<script>")
+    assert b'<base href="' + folder.as_uri().encode() + b'/">' in out
+    plain = folder / "plain.html"
+    plain.write_text("<p>héllo</p>", encoding="utf-16")
+    copied = portable_helper.script_free_copy(plain, tmp_path / "plain.html").read_bytes()
+    assert copied.startswith(b"<meta") and copied.endswith("<p>héllo</p>".encode())
 
 
 def test_a_browser_that_writes_nothing_says_why(tmp_path: Path) -> None:

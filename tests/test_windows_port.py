@@ -242,7 +242,7 @@ def test_windows_cpu_ticks_and_telemetry_are_live() -> None:
 
 # --- Windows helper (PDF via pdfium, HTML via headless Edge) ----------------------
 
-def test_browser_command_disables_scripts_and_network(tmp_path: Path) -> None:
+def test_browser_command_disables_network(tmp_path: Path) -> None:
     from egemma2 import windows_helper
 
     cmd = windows_helper.browser_command(
@@ -250,7 +250,7 @@ def test_browser_command_disables_scripts_and_network(tmp_path: Path) -> None:
     )
     joined = " ".join(cmd)
     assert "--headless=new" in cmd
-    assert "scriptEnabled=false" in joined
+    assert "scriptEnabled=false" not in joined  # makes headless Edge skip the screenshot
     assert "MAP * ~NOTFOUND" in joined
     assert any(a.startswith("--user-data-dir=") for a in cmd)
     assert cmd[-1].startswith("file:")

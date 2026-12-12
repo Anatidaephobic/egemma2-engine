@@ -20,7 +20,9 @@ Nothing is imported or launched until a client is used.
 
 from __future__ import annotations
 
+import html
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -71,7 +73,10 @@ def find_browser(candidates: Iterable[Path] = (), names: Sequence[str] = ()) -> 
 
 def browser_command(browser: Path, html: Path, png: Path, profile: Path, *, height: int,
                     extra_args: Sequence[str] = ()) -> list[str]:
-    """Headless screenshot command with scripts off and no network access."""
+    """Headless screenshot command with no network access.
+
+    Pass a page made by :func:`script_free_copy`, which turns scripts off.
+    """
     width = VIEWPORT[0]
     return [
         str(browser),
@@ -87,7 +92,9 @@ def browser_command(browser: Path, html: Path, png: Path, profile: Path, *, heig
         "--disable-component-update",
         "--disable-default-apps",
         "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
-        "--blink-settings=scriptEnabled=false",
+        # Scripts are switched off by the page copy's Content-Security-Policy, not by
+        # --blink-settings=scriptEnabled=false: current headless Chrome and Edge exit
+        # cleanly without writing a screenshot when that setting is on.
         # Every hostname fails to resolve; IP literals go to a dead local proxy.
         "--host-resolver-rules=MAP * ~NOTFOUND",
         "--proxy-server=http://127.0.0.1:9",
@@ -98,6 +105,37 @@ def browser_command(browser: Path, html: Path, png: Path, profile: Path, *, heig
         f"--screenshot={png}",
         html.as_uri(),
     ]
+
+
+_SCRIPT_POLICY = (
+    "script-src 'none'; object-src 'none'; worker-src 'none'; frame-src 'none'; "
+    "connect-src 'none'; form-action 'none'"
+)
+_LEADING_DOCTYPE = re.compile(rb"\A(\s*<!doctype[^>]*>)", re.IGNORECASE)
+
+
+def script_free_copy(source: Path, destination: Path) -> Path:
+    """Write ``source`` to ``destination`` with scripts blocked by a CSP meta tag.
+
+    The tag goes first (after any doctype, so the page keeps its rendering
+    mode), where the page cannot run anything before it. A ``<base>`` tag keeps
+    relative images and stylesheets resolving next to the original file.
+    """
+    data = source.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        data = data.decode("utf-16").encode("utf-8")
+    bom = b""
+    if data.startswith(b"\xef\xbb\xbf"):
+        bom, data = data[:3], data[3:]
+    base = source.parent.as_uri().rstrip("/") + "/"
+    tags = (
+        f'<meta http-equiv="Content-Security-Policy" content="{_SCRIPT_POLICY}">'
+        f'<base href="{html.escape(base, quote=True)}">'
+    ).encode("ascii", "xmlcharrefreplace")
+    match = _LEADING_DOCTYPE.match(data)
+    head = match.group(1) if match else b""
+    destination.write_bytes(bom + head + tags + data[len(head):])
+    return destination
 
 
 def _has_pdf_artwork(page: Any) -> bool:
@@ -428,7 +466,8 @@ class InProcessHelperClient:
         images: list[str] = []
         with tempfile.TemporaryDirectory(prefix="egemma2-browser-") as scratch:
             shot = Path(scratch) / "shot.png"
-            command = browser_command(browser, html_path, shot, Path(scratch) / "profile",
+            page = script_free_copy(html_path, Path(scratch) / "page.html")
+            command = browser_command(browser, page, shot, Path(scratch) / "profile",
                                       height=height * count, extra_args=self._browser_args())
             started = time.monotonic()
             try:

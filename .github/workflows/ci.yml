@@ -73,10 +73,5 @@ jobs:
       - name: Show environment
         run: uv run --no-sync egemma2 info
 
-      - name: Probe browser flags (temporary)
-        if: runner.os != 'macOS'
-        continue-on-error: true
-        run: uv run --no-sync python .github/debug_browser.py
-
       - name: Test (weight-free)
         run: uv run --no-sync pytest -q -m "not weights" -rs
