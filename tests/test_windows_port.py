@@ -378,6 +378,34 @@ def test_contexts_match_windows_separators(monkeypatch, tmp_path: Path) -> None:
         assert store.get_contexts_for_path("C:\\Users\\me\\notes-old\\a.md") == []
 
 
+def test_contexts_ignore_case_and_slash_style_on_windows(monkeypatch, tmp_path: Path) -> None:
+    from egemma2 import store_v2
+
+    monkeypatch.setattr(store_v2, "_PATH_SEPS", "/\\")
+    with store_v2.StoreV2(tmp_path / "v2.db") as store:
+        store.set_context("C:\\Users\\Admin\\Notes", "Research notes")
+        expected = [("C:\\Users\\Admin\\Notes", "Research notes")]
+        assert store.get_contexts_for_path("c:\\users\\admin\\notes\\a.md") == expected
+        assert store.get_contexts_for_path("C:/USERS/admin/notes") == expected
+        assert store.get_contexts_for_path("c:\\users\\admin\\notes-old\\a.md") == []
+        # The same folder typed another way updates the one row instead of adding a second.
+        store.set_context("c:/users/admin/notes", "Updated")
+        assert store.list_contexts() == [("C:\\Users\\Admin\\Notes", "Updated")]
+        assert store.delete_context("C:\\USERS\\ADMIN\\NOTES")
+        assert store.list_contexts() == []
+
+
+def test_contexts_stay_case_sensitive_on_posix(tmp_path: Path) -> None:
+    from egemma2 import store_v2
+
+    if "\\" in store_v2._PATH_SEPS:
+        pytest.skip("Windows compares folder names without case")
+    with store_v2.StoreV2(tmp_path / "v2.db") as store:
+        store.set_context("/data/Notes", "Notes")
+        assert store.get_contexts_for_path("/data/notes/a.md") == []
+        assert store.get_contexts_for_path("/data/Notes/a.md") == [("/data/Notes", "Notes")]
+
+
 def test_cached_snapshot_needs_weights_and_size_follows_links(monkeypatch, tmp_path: Path) -> None:
     from egemma2.engine_common import cached_model_snapshot, snapshot_size_bytes
 

@@ -140,8 +140,18 @@ def _normalize_prefix(path_prefix: str | Path) -> str:
     return stripped or "/"
 
 
+def _match_key(path: str) -> str:
+    """The form two folder prefixes are compared in: Windows ignores case and separator style."""
+    if "\\" in _PATH_SEPS:
+        return path.replace("/", "\\").casefold()
+    return path
+
+
 def _is_under_prefix(path: str, prefix: str) -> bool:
-    if prefix == "/" or path == prefix:
+    if prefix == "/":
+        return True
+    path, prefix = _match_key(path), _match_key(prefix)
+    if path == prefix:
         return True
     if prefix[-1:] in _PATH_SEPS:
         return path.startswith(prefix)
@@ -452,8 +462,16 @@ class StoreV2:
     # Hierarchical folder contexts
     # ------------------------------------------------------------------
 
+    def _stored_prefix(self, prefix: str) -> str:
+        """An existing row for the same folder spelled another way (Windows case), else ``prefix``."""
+        key = _match_key(prefix)
+        for stored, _ in self.list_contexts():
+            if _match_key(stored) == key:
+                return stored
+        return prefix
+
     def set_context(self, path_prefix: str | Path, description: str) -> None:
-        prefix = _normalize_prefix(path_prefix)
+        prefix = self._stored_prefix(_normalize_prefix(path_prefix))
         self._conn.execute(
             """
             INSERT INTO contexts(path_prefix, description) VALUES (?, ?)
@@ -464,7 +482,7 @@ class StoreV2:
         self._conn.commit()
 
     def delete_context(self, path_prefix: str | Path) -> bool:
-        prefix = _normalize_prefix(path_prefix)
+        prefix = self._stored_prefix(_normalize_prefix(path_prefix))
         cur = self._conn.execute("DELETE FROM contexts WHERE path_prefix = ?", (prefix,))
         self._conn.commit()
         return cur.rowcount > 0
