@@ -237,11 +237,14 @@ def test_watch_eligibility_denies_home_and_system_views_without_io(tmp_path):
         (home / "Library" / "Notes", "home_library"),
         (home / "Backups.backupdb" / "Notes", "backup"),
         (Path("/Volumes/.timemachine/Mac/Notes"), "backup"),
-        (Path("/System/Volumes/Data/Users/Current/Documents"), "virtual_tree"),
-        # On Windows a leading // names a network share (\\System\Volumes), not this tree.
-        *(((Path("//System/Volumes/Data/Users/Current/Documents"), "virtual_tree"),) if sys.platform != "win32" else ()),
-        (Path("/dev/disk0"), "virtual_tree"),
-        (Path("/private/var/db/dslocal"), "private_system"),
+        # macOS system trees. On Windows these driveless paths are folders on the
+        # current drive (and a leading // is a network share), so they don't apply.
+        *((
+            (Path("/System/Volumes/Data/Users/Current/Documents"), "virtual_tree"),
+            (Path("//System/Volumes/Data/Users/Current/Documents"), "virtual_tree"),
+            (Path("/dev/disk0"), "virtual_tree"),
+            (Path("/private/var/db/dslocal"), "private_system"),
+        ) if sys.platform != "win32" else ()),
         (Path("/"), "container_root"),
         (Path("/Users"), "container_root"),
     )

@@ -309,3 +309,17 @@ def test_system_skip_notice_only_names_system_reasons():
     notice = cli._system_skip_notice({"system_tree": 2, "system_package": 1, "dataless": 4}, False)
     assert notice is not None
     assert "system_package=1, system_tree=2" in notice and "dataless" not in notice
+
+
+def test_dtype_flag_sets_the_engine_precision(monkeypatch):
+    monkeypatch.delenv("EGEMMA2_DTYPE", raising=False)
+    parser = cli.build_parser()
+    assert parser.parse_args(["search", "x", "--dtype", "fp32"]).dtype == "fp32"
+    assert parser.parse_args(["watch"]).dtype is None
+    with pytest.raises(SystemExit):
+        parser.parse_args(["search", "x", "--dtype", "fp16"])
+    args = parser.parse_args(["search", "x", "--dtype", "fp32"])
+    monkeypatch.setattr(cli, "build_parser", lambda: type("P", (), {"parse_args": lambda self, argv: args})())
+    monkeypatch.setattr(args, "func", lambda a: 0, raising=False)
+    assert cli.main(["search", "x", "--dtype", "fp32"]) == 0
+    assert cli.os.environ["EGEMMA2_DTYPE"] == "fp32"

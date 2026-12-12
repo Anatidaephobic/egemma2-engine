@@ -400,15 +400,3 @@ def test_cached_snapshot_needs_weights_and_size_follows_links(monkeypatch, tmp_p
     assert cached_model_snapshot("org/model") == snap
     assert snapshot_size_bytes(snap) == 4096 + 2
 
-
-def test_cuda_bf16_only_on_cards_with_native_support() -> None:
-    from egemma2 import engine_torch
-
-    def fake(major):
-        return SimpleNamespace(
-            device=lambda d: d,
-            cuda=SimpleNamespace(is_bf16_supported=lambda: True, get_device_capability=lambda d: (major, 5)),
-        )
-
-    assert engine_torch._cuda_has_native_bf16(fake(7), "cuda") is False  # Turing, e.g. RTX 2060 SUPER
-    assert engine_torch._cuda_has_native_bf16(fake(8), "cuda") is True

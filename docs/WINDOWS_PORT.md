@@ -49,7 +49,6 @@ On Apple Silicon nothing changes: the dependency markers still install only `mlx
 | MLX / mlx-vlm 8-bit | PyTorch + transformers, bf16 on CUDA/XPU, fp32 on CPU |
 | `/`-joined path prefixes (folder contexts, reconcile ranges) | Native separator: contexts match `\` or `/`, and the reconcile range uses `os.sep` |
 | Hugging Face cache at `~/.cache/huggingface/hub` | `engine_common.hf_hub_cache_dir()`: HF_HUB_CACHE, then HF_HOME/hub, then the default, as `huggingface_hub` does |
-| bf16 wherever `torch.cuda.is_bf16_supported()` | bf16 only on compute 8.0+ (Ampere or newer); Turing and older CUDA cards, such as the RTX 2060 SUPER, run fp32, since their bf16 is emulated. `EGEMMA2_DTYPE` still overrides |
 | `flock`, `openat`-style directory handles | `LockFileEx`; path-based directory references that refuse reparse points (`_fsio.py`) |
 | Directory change stamps from `stat` | Live LastWriteTime and ChangeTime read from a directory handle (`_fsio.lstat`), because a by-name stat can return the parent index's lazily updated copy. NTFS stamps times from the ~15.6 ms system tick, so `_fsio.lstat` only returns directory times at least 50 ms old (it waits out the rest), like git's racily-clean rule; a change just after a checkpoint then always moves the stamp |
 | APFS directory cookies for resumable discovery | Ordinal paging on local NTFS/ReFS; other filesystems are reported as partial, as on macOS |
@@ -119,3 +118,25 @@ now centred on the main bucket's mean plus the modality gap measured from the
 stored vectors (`ranking_v2.estimate_cold_bucket_offsets`). Buckets with 20 or
 more samples, and text search, are unchanged. This affects every platform, not
 only Windows.
+
+## Precision on the PyTorch backend
+
+The default is bf16 on CUDA and XPU wherever torch reports bf16 support, and fp32
+elsewhere. On cards older than Ampere (compute 8.0), such as the RTX 2060 SUPER,
+torch emulates bf16; it still works and is the default. fp32 is an opt-in:
+`--dtype fp32` on `embed`, `similarity`, `index`, `search`, `probe-audio`,
+`probe-text`, `serve`, `mcp` and `watch`, or `EGEMMA2_DTYPE=fp32`.
+
+Measured on an RTX 2060 SUPER (Dec 2026), peak while indexing and searching:
+
+| | VRAM | RAM |
+|---|---|---|
+| bf16 (default) | about 1.7 GB | about 2.3 GB |
+| fp32 (`--dtype fp32`) | about 2.3 GB | about 4.1 GB |
+
+Re-index after switching precision; vectors from the two differ slightly.
+
+A tiny index makes cross-modal z-scores noisy. With six files, a photo that a
+description matches best ranked first but scored z 1.59, under the default
+`--min-z 2.0`, so plain search hid it. Pass `--min-z 0` (or a lower value) when
+searching a small index for images or audio; scores settle as the index grows.

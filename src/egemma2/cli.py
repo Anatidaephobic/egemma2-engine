@@ -1126,6 +1126,14 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_dtype_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--dtype", choices=("bf16", "fp32"), default=None,
+        help="PyTorch backend precision. Default: bf16 where the GPU supports it, else fp32. "
+        "fp32 uses about 35%% more GPU memory; same as EGEMMA2_DTYPE.",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="egemma2",
@@ -1147,6 +1155,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # embed
     p_embed = sub.add_parser("embed", help="Embed text, code, images, audio, video, or interleaved inputs.")
+    _add_dtype_arg(p_embed)
     _add_common_model_args(p_embed)
     _add_media_args(p_embed)
     p_embed.add_argument("text", nargs="*", help="Text or code string(s) to embed.")
@@ -1163,6 +1172,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # similarity
     p_sim = sub.add_parser("similarity", help="Compute cross-modal cosine similarity between queries and candidates.")
+    _add_dtype_arg(p_sim)
     _add_common_model_args(p_sim)
     _add_media_args(p_sim)
     p_sim.add_argument("-q", "--query", action="append", help="Text query (repeatable).")
@@ -1180,6 +1190,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # index
     p_idx = sub.add_parser("index", help="Index local files/folders (text, code, image, audio, video) into SQLite.")
+    _add_dtype_arg(p_idx)
     _add_common_model_args(p_idx, indexing=True)
     _add_media_args(p_idx)
     p_idx.add_argument("paths", nargs="+", help="Files or directories to index (directories only with --deep).")
@@ -1195,6 +1206,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # search
     p_search = sub.add_parser("search", help="Search a local SQLite index (hybrid lexical and semantic with v0.2).")
+    _add_dtype_arg(p_search)
     _add_media_args(p_search)
     p_search.add_argument("query", nargs="*", help="Text search query.")
     p_search.add_argument("--image", default=None, help="Query by image file.")
@@ -1239,6 +1251,7 @@ def build_parser() -> argparse.ArgumentParser:
         "probe-audio",
         help="Detect spoken languages, speech and music with the bundled audio-tower probe.",
     )
+    _add_dtype_arg(p_probe)
     p_probe.add_argument("audio", nargs="+", help="Audio file path(s) or URL(s) to classify.")
     p_probe.add_argument("--model", default=DEFAULT_MODEL_ID, help=f"Model ID or alias. Default: {DEFAULT_MODEL_ID}")
     p_probe.add_argument(
@@ -1255,6 +1268,7 @@ def build_parser() -> argparse.ArgumentParser:
         "probe-text",
         help="Detect written language, code/noise, and content role with the bundled L02 text probes.",
     )
+    _add_dtype_arg(p_tprobe)
     p_tprobe.add_argument("text", nargs="*", help="Text string(s) to classify.")
     p_tprobe.add_argument("--file", action="append", help="Local text/code file path(s) to classify.")
     p_tprobe.add_argument("--model", default=DEFAULT_MODEL_ID, help=f"Model ID or alias. Default: {DEFAULT_MODEL_ID}")
@@ -1275,6 +1289,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # serve
     p_srv = sub.add_parser("serve", help="Start an on-demand OpenAI-compatible + multimodal local HTTP server.")
+    _add_dtype_arg(p_srv)
     p_srv.add_argument("--model", default=DEFAULT_MODEL_ID)
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8174)
@@ -1287,6 +1302,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # mcp
     p_mcp = sub.add_parser("mcp", help="Start a read-only stdio MCP server (search, get_context) over the v0.2 store.")
+    _add_dtype_arg(p_mcp)
     p_mcp.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     p_mcp.add_argument("--model", default=None, help="Override model ID (defaults to index metadata or default model).")
     p_mcp.add_argument("--dim", type=int, default=None, help="Override dim (defaults to index metadata or native dim).")
@@ -1296,6 +1312,7 @@ def build_parser() -> argparse.ArgumentParser:
     # watch
     default_watch_state = Path.home() / ".local" / "share" / "egemma2" / "watch_state"
     p_watch = sub.add_parser("watch", help="Run a throttled three-phase, two-pass v0.2 background indexing slice.")
+    _add_dtype_arg(p_watch)
     p_watch.add_argument("paths", nargs="*", default=[str(_default_watch_root())], help="Root directory/directories to scan.")
     p_watch.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     p_watch.add_argument("--state-dir", default=str(default_watch_state), help="Quarantine & extraction journal directory.")
@@ -1325,6 +1342,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "dtype", None):
+        # Read by the PyTorch engine, here and in any worker it starts; MLX ignores it.
+        os.environ["EGEMMA2_DTYPE"] = args.dtype
     try:
         return int(args.func(args))
     except (ValueError, sqlite3.Error) as exc:

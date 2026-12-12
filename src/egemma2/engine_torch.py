@@ -8,8 +8,10 @@ match the MLX backend in :mod:`egemma2.engine_mlx`.
 Device and precision:
 
 * ``EGEMMA2_DEVICE`` = ``cuda`` | ``xpu`` | ``mps`` | ``cpu`` (default: first available).
-* ``EGEMMA2_DTYPE`` = ``bf16`` | ``fp32`` (default: bf16 on CUDA/XPU with bf16
-  support, fp32 elsewhere). fp16 is refused: Gemma activations overflow it.
+* ``EGEMMA2_DTYPE`` = ``bf16`` | ``fp32``, or ``--dtype`` on the CLI (default:
+  bf16 on CUDA/XPU where torch reports bf16 support, fp32 elsewhere). On cards
+  older than Ampere torch emulates bf16; ``fp32`` is the opt-in there. fp16 is
+  refused: Gemma activations overflow it.
 """
 
 from __future__ import annotations
@@ -126,21 +128,6 @@ def pick_device(env: Optional[str] = None) -> str:
     return "cpu"
 
 
-def _cuda_has_native_bf16(torch: Any, device: str) -> bool:
-    """bf16 only on Ampere (compute 8.0) or newer.
-
-    ``torch.cuda.is_bf16_supported()`` also says yes on Turing and older cards,
-    where bf16 is emulated: slower than fp32 and rounded at every step.
-    """
-    try:
-        if not torch.cuda.is_bf16_supported():
-            return False
-        major, _minor = torch.cuda.get_device_capability(torch.device(device))
-    except (AssertionError, RuntimeError, ValueError):
-        return False
-    return major >= 8
-
-
 def pick_dtype(device: str, env: Optional[str] = None) -> Any:
     """bf16 where the accelerator supports it, otherwise fp32. Never fp16."""
     torch = _torch()
@@ -151,7 +138,7 @@ def pick_dtype(device: str, env: Optional[str] = None) -> Any:
         return torch.float32
     if choice:
         raise ValueError(f"EGEMMA2_DTYPE must be 'bf16' or 'fp32', got {choice!r} (fp16 overflows Gemma)")
-    if device.startswith("cuda") and _cuda_has_native_bf16(torch, device):
+    if device.startswith("cuda") and torch.cuda.is_bf16_supported():
         return torch.bfloat16
     if device.startswith("xpu"):
         return torch.bfloat16
