@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from .fs_guards import SF_DATALESS
+from .fs_guards import _stat_is_dataless
 from .store_v2 import StoreV2
 
 
@@ -69,7 +69,7 @@ def _confirmed_missing(path: Path, root: Path, coverage: _Coverage, indexed_devi
         return False  # An unmounted volume may expose an ordinary directory at the mount point.
     for name in path.relative_to(root).parts:
         if (not stat.S_ISDIR(st.st_mode) or st.st_dev != device
-                or getattr(st, "st_flags", 0) & SF_DATALESS):
+                or _stat_is_dataless(st)):
             return False
         child = current / name
         try:

@@ -16,11 +16,18 @@ from pathlib import Path
 from unicodedata import normalize
 from uuid import uuid4
 
-from . import _iwork
+from . import _fsio, _iwork
 from .chunking_v2 import should_skip_path
 
 PathLike = str | os.PathLike[str]
 SF_DATALESS = 0x40000000
+# Windows cloud-file placeholders (OneDrive, iCloud for Windows, Dropbox Smart Sync).
+# Opening or reading one downloads it, so treat them like macOS dataless files.
+_WIN_PLACEHOLDER_ATTRIBUTES = (
+    0x00001000  # FILE_ATTRIBUTE_OFFLINE
+    | 0x00040000  # FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | 0x00400000  # FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+)
 _CACHE_HEADER = b"Signature: 8a477f597d28d172789f06886806bc55"
 _TS_OFFSETS = ((0, 188, 376), (4, 196, 388))
 _TS_EXTENSIONS = frozenset({".ts", ".mts", ".m2ts"})
@@ -40,7 +47,10 @@ _MACHINE_STEM = re.compile(
 
 
 def _stat_is_dataless(info: os.stat_result) -> bool:
-    return bool(getattr(info, "st_flags", 0) & SF_DATALESS)
+    return bool(
+        getattr(info, "st_flags", 0) & SF_DATALESS
+        or getattr(info, "st_file_attributes", 0) & _WIN_PLACEHOLDER_ATTRIBUTES
+    )
 
 
 def is_dataless(path: PathLike) -> bool:
@@ -81,9 +91,9 @@ def is_mpeg_ts(path: PathLike) -> bool:
     return _is_ts_prefix(_read_local_prefix(path, _TS_OFFSETS[-1][-1] + 1))
 
 
-def is_mpeg_ts_at(dir_fd: int, name: str, expected: os.stat_result) -> bool:
+def is_mpeg_ts_at(dir_fd: _fsio.DirRef, name: str, expected: os.stat_result) -> bool:
     """Sniff only the already-approved local file, relative to a verified directory."""
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    fd = _fsio.open_at(dir_fd, name, os.O_RDONLY)
     try:
         actual = os.fstat(fd)
         if (not stat.S_ISREG(actual.st_mode) or _stat_is_dataless(actual)
@@ -155,6 +165,49 @@ SYSTEM_SKIP_REASONS = frozenset({"system_tree", "system_package"})
 _CONTAINER_ROOTS = frozenset(map(Path, (
     "/", "/users", "/home", "/volumes", "/mnt", "/media", "/private", "/private/var", "/var",
 )))
+# Windows folders that exist on every NTFS volume and are never personal files.
+_WINDOWS_PRIVATE_NAMES = frozenset({
+    "$recycle.bin", "system volume information", "$winreagent", "config.msi", "$sysreset",
+    "$windows.~bt", "$windows.~ws", "msocache",
+})
+
+
+def windows_system_trees(env: dict[str, str] | None = None) -> dict[str, tuple[str, ...]]:
+    """Folded Windows paths for the OS install, private system data and container roots.
+
+    Pure string work over ``ntpath`` so it can be tested on any platform.
+    """
+    import ntpath
+
+    env = dict(os.environ if env is None else env)
+    drive = (env.get("SystemDrive") or "C:").rstrip("\\/")
+
+    def fold(*paths: str | None) -> tuple[str, ...]:
+        out = []
+        for path in paths:
+            if path:
+                out.append(normalize("NFC", ntpath.normpath(path).casefold()))
+        return tuple(dict.fromkeys(out))
+
+    return {
+        "system": fold(
+            env.get("SystemRoot") or env.get("windir") or drive + "\\Windows",
+            env.get("ProgramFiles") or drive + "\\Program Files",
+            env.get("ProgramFiles(x86)") or drive + "\\Program Files (x86)",
+            env.get("ProgramW6432"),
+            env.get("ProgramData") or drive + "\\ProgramData",
+        ),
+        "private": fold(drive + "\\Recovery", drive + "\\Windows.old", drive + "\\PerfLogs",
+                        drive + "\\Users\\Default", drive + "\\Users\\Public\\AppData"),
+        "containers": fold(drive + "\\", drive + "\\Users"),
+    }
+
+
+if sys.platform == "win32":  # pragma: no cover - exercised on Windows
+    _WIN_TREES = windows_system_trees()
+    _SYSTEM_TREES = _SYSTEM_TREES + tuple(map(Path, _WIN_TREES["system"]))
+    _PRIVATE_SYSTEM_TREES = _PRIVATE_SYSTEM_TREES + tuple(map(Path, _WIN_TREES["private"]))
+    _CONTAINER_ROOTS = _CONTAINER_ROOTS | frozenset(map(Path, _WIN_TREES["containers"]))
 
 
 def _watch_path(path: PathLike) -> Path:
@@ -213,8 +266,14 @@ class WatchEligibility:
         self.include_system = include_system
         self._home = _watch_path(Path.home() if home is None else home)
         self._home_library = _folded_path(self._home / "Library")
+        # Windows keeps per-user app data, caches and browser profiles here.
+        self._home_appdata = _folded_path(self._home / "AppData")
         self._home_parents = {Path("/users"), Path("/home"), _folded_path(self._home.parent)} - {Path("/")}
-        self._root_is_container = _folded_path(self.root) in _CONTAINER_ROOTS
+        folded_root = _folded_path(self.root)
+        self._root_is_container = folded_root in _CONTAINER_ROOTS or (
+            # Any bare drive root, such as D:, is a container on Windows.
+            bool(folded_root.drive) and folded_root == Path(folded_root.anchor)
+        )
         self._excluded_paths = _configured_exclusions(excluded_paths)
         self._excluded_trees = _configured_exclusions(excluded_trees)
 
@@ -232,11 +291,15 @@ class WatchEligibility:
             return "backup"
         if any(folded.is_relative_to(p) for p in _VIRTUAL_TREES):
             return "virtual_tree"
-        if any(folded.is_relative_to(p) for p in _PRIVATE_SYSTEM_TREES):
+        if any(folded.is_relative_to(p) for p in _PRIVATE_SYSTEM_TREES) or _WINDOWS_PRIVATE_NAMES.intersection(
+            folded.parts
+        ):
             return "private_system"
         if not self.include_system and any(folded.is_relative_to(p) for p in _SYSTEM_TREES):
             return "system_tree"
-        if folded.is_relative_to(self._home_library):
+        if folded.is_relative_to(self._home_library) or (
+            sys.platform == "win32" and folded.is_relative_to(self._home_appdata)
+        ):
             return "home_library"
         if not path.is_relative_to(self._home) and any(p in folded.parents for p in self._home_parents):
             return "other_home"
@@ -280,15 +343,15 @@ class WatchEligibility:
                 return "mount"
             if _entry_is_dataless(marker, marker_info):
                 return "dataless"
-            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            fd = _fsio.open_dir(directory)
             try:
-                opened_dir = os.fstat(fd)
+                opened_dir = _fsio.fstat_dir(fd)
                 if (opened_dir.st_dev, opened_dir.st_ino) != (info.st_dev, info.st_ino):
                     return "unreadable"
                 if _stat_is_dataless(opened_dir):
                     return "dataless"
                 with open(marker, "rb", buffering=0,
-                          opener=lambda _, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)) as file:
+                          opener=lambda _, flags: _fsio.open_at(fd, name, flags)) as file:
                     opened_info = os.fstat(file.fileno())
                     if (not stat.S_ISREG(opened_info.st_mode) or (opened_info.st_dev, opened_info.st_ino)
                             != (marker_info.st_dev, marker_info.st_ino)):
@@ -298,7 +361,7 @@ class WatchEligibility:
                     if file.read(len(_CACHE_HEADER)) == _CACHE_HEADER:
                         return "cachedir"
             finally:
-                os.close(fd)
+                _fsio.close_dir(fd)
         return None
 
     def check(
@@ -501,11 +564,9 @@ class ExtractionQuarantine:
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
-        # Only the macOS/POSIX journal needs flock; the other helpers are portable.
-        import fcntl
-
+        # flock on macOS/Linux, LockFileEx on Windows; the other helpers are portable.
         with (self._state_dir / ".extraction.lock").open("a+b") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _fsio.lock_exclusive(lock, blocking=True)
             yield  # Closing the descriptor releases the lock, including on error.
 
     @staticmethod
@@ -629,7 +690,7 @@ class ExtractionQuarantine:
 
 
 class ThermalState(StrEnum):
-    """Thermal states emitted by the macOS helper."""
+    """Thermal states emitted by the macOS helper (Windows always reports nominal)."""
 
     NOMINAL = "nominal"
     FAIR = "fair"
