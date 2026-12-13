@@ -140,7 +140,10 @@ cached by path, size and modification time.
 
 - `folders`: at least one absolute path. `allow`/`deny`: absolute paths; the most specific rule wins and a
   tie goes to deny. A path can't be in both.
-- `include`: `system`, `apps`. `scope`: `personal` or `code`. `max_minutes`: `0` means no cap.
+- `include`: `system`, `apps`. `scope`: `personal` or `code`.
+- `max_minutes`: the time budget for one run, busy-CPU waits included. `0` means no cap: the run goes until
+  the work is done and waits out busy-CPU pauses, however long. Battery, Low Power and heat still stop any
+  run at once.
 - Unknown keys or bad values get `400` with a readable `detail`.
 
 Response is the same as `GET`. `rules` lists each allow/deny entry with `status`: `applies`,

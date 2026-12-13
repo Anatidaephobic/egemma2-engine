@@ -929,14 +929,33 @@ def test_watch_safety_hold_wins_over_cpu_wait(tmp_path, hold_at):
     assert not config.db_path.exists()
 
 
-def test_watch_uncapped_slice_keeps_immediate_cpu_hold(tmp_path):
+def test_watch_uncapped_slice_waits_out_busy_cpu(tmp_path):
+    """max_minutes 0 means run until done, so a busy CPU is waited out, however long (Kata mcbb)."""
+    config = _watch_config(tmp_path, max_minutes=0)
+    (config.roots[0] / "guide.md").write_text("This document contains a full sentence for indexing.")
+    embedder = _FakePhaseEmbedder()
+    clock = _WatchClock()
+    notices = []
+    stats = _run(
+        config, embedder, clock_fn=clock.monotonic, sleep_fn=clock.sleep,
+        telemetry_fn=lambda: {"non_self_cpu_load": 0.95 if clock.now < 3600.0 else 0.1},
+        on_cpu_wait=lambda: notices.append(clock.now),
+    )
+    assert not (stats.held or stats.timed_out_slice or stats.cpu_wait_timed_out)
+    assert stats.cpu_wait_seconds == 3600.0 and set(clock.sleeps) == {3.0} and notices == [0.0]
+    assert stats.chunks_embedded_pass1 == 1 and set(embedder.phases) == {"text"}
+
+
+@pytest.mark.parametrize("reading", [{"low_power": True}, {"on_battery": True}, {"thermal_state": "serious"}])
+def test_watch_uncapped_slice_still_stops_at_once_for_safety(tmp_path, reading):
     config = _watch_config(tmp_path, max_minutes=0)
     clock = _WatchClock()
     stats = _run(
         config, clock_fn=clock.monotonic, sleep_fn=clock.sleep,
-        telemetry_fn=lambda: {"non_self_cpu_load": 0.95},
+        telemetry_fn=lambda: {"non_self_cpu_load": 0.95, **(reading if clock.now >= 30.0 else {})},
     )
-    assert stats.held and not stats.timed_out_slice and not clock.sleeps
+    assert stats.held and not stats.timed_out_slice and clock.now == 30.0
+    assert stats.cpu_wait_seconds == 30.0 and not config.db_path.exists()
 
 
 @pytest.mark.parametrize("max_minutes", [-1, float("inf"), float("nan")])
@@ -1891,7 +1910,7 @@ def test_cli_watch_reports_cpu_deferral(tmp_path, monkeypatch, capsys, as_json):
         assert result["cpu_wait_seconds"] == 4.5
         assert not captured.err
     else:
-        assert "Mac is busy" in captured.err
+        assert "computer is busy" in captured.err
         assert "deferred: Mac stayed busy" in captured.out
 
 

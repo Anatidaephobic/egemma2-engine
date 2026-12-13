@@ -342,7 +342,9 @@ class WatchConfig:
     scope: str = "personal"
     model_id: str = DEFAULT_MODEL_ID
     dim: int = 256
-    max_minutes: float = 10.0  # Zero is uncapped and does not retry CPU holds.
+    # Wall-clock budget for one run, CPU waits included. Zero means no cap: run until the work is
+    # done, waiting out busy-CPU pauses. Battery, Low Power and heat holds still stop a run at once.
+    max_minutes: float = 10.0
     allow_on_battery: bool = False
     include_system: bool = False  # Alias for include=("system", "apps").
     include: tuple[str, ...] = ()  # Skipped-by-default categories to index: "system", "apps".
@@ -961,7 +963,9 @@ def run_watch_slice(
         if stats.held or stats.timed_out_slice or _deadline_reached():
             return False
         reading, decision = _poll_throttle()
-        if decision.cpu_only_hold and deadline is not None:
+        if decision.cpu_only_hold:
+            # A capped run waits inside its budget; an uncapped one (max_minutes 0) waits until the
+            # CPU is quiet again. Safety holds below still end either at once.
             if not wait_for_cpu:
                 return False  # Close extraction and save the cursor before polling again.
             wait_started = clock()
@@ -971,7 +975,7 @@ def run_watch_slice(
                 if on_cpu_wait is not None:
                     on_cpu_wait()
                 while decision.cpu_only_hold:
-                    remaining = deadline - clock()
+                    remaining = deadline - clock() if deadline is not None else _CPU_RECHECK_SECONDS
                     if remaining > 0:
                         sleeper(min(_CPU_RECHECK_SECONDS, remaining))
                     if _deadline_reached(waiting_for_cpu=True):

@@ -568,7 +568,11 @@ def _cmd_index_deep(args: argparse.Namespace, db_path: Path, *, existing: bool) 
         max_minutes=0,  # A foreground request is not limited to a scheduled watch slice.
         allow_on_battery=True,
     )
-    stats = run_watch_slice(config)
+    def report_cpu_wait() -> None:
+        print("Deep indexing paused: the computer is busy. It goes on by itself once it's quieter "
+              "(Ctrl-C stops; progress is saved).", file=sys.stderr, flush=True)
+
+    stats = run_watch_slice(config, on_cpu_wait=report_cpu_wait)
     with StoreV2(db_path) as store:
         print(json.dumps({**asdict(stats), **store.stats()}, indent=2))
     if stats.held:
@@ -1229,7 +1233,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         return 0
 
     def report_cpu_wait() -> None:
-        print("Watch paused: Mac is busy. Checking again before the slice deadline.", file=sys.stderr, flush=True)
+        until = "until it's quieter" if not config.max_minutes else "before the time cap"
+        print(f"Watch paused: the computer is busy. Checking again every few seconds {until}.",
+              file=sys.stderr, flush=True)
 
     report = watch_settings.start_report(
         db_path, roots=roots, scope=scope, max_minutes=max_minutes, config_path=config_path,
@@ -1468,8 +1474,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--dim", type=int, default=256, help="Matryoshka embedding dimension (default: 256).")
     p_watch.add_argument(
         "--max-minutes", type=float, default=None,
-        help="Work-slice wall-clock cap including CPU waits (default: the saved --config value, else 10.0; "
-             "0 disables the cap and CPU retries).",
+        help="Wall-clock cap for this run, CPU waits included (default: the saved --config value, else 10.0). "
+             "0 means no cap: run until done, waiting out busy-CPU pauses. Battery, Low Power and heat "
+             "still stop a run at once.",
     )
     p_watch.add_argument(
         "--config", nargs="?", const="", default=None, metavar="PATH",

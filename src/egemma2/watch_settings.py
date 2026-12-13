@@ -126,6 +126,7 @@ class SavedWatchConfig:
         if isinstance(max_minutes, bool) or not isinstance(max_minutes, (int, float)):
             raise ValueError("`max_minutes` must be a number.")
         if not math.isfinite(float(max_minutes)) or float(max_minutes) < 0:
+            # Zero means no time cap: the run goes until done and waits out busy-CPU pauses.
             raise ValueError("`max_minutes` must be zero (no cap) or a positive number.")
         on_battery = data.get("on_battery", False)
         if not isinstance(on_battery, bool):
