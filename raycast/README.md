@@ -10,7 +10,7 @@ index anything itself: it talks to `egemma2 serve` on this computer (see `../doc
 | **Watch Status** | Whether Watch is running, the last run, files indexed, problems, the watched folders and the allow/deny rules. Actions: Run Now, Dry Run (and its plan), Stop Run, Manage Watch. Follows a run while it's going. |
 | **Manage Watch** | Folders, allow and deny rules, system/app folders, scope, time cap and battery. Saved with `PUT /v1/watch/config`, the same file `egemma2 watch --config` and the scheduled job read. |
 | **Model Info** | The loaded model, backend, device, memory use and idle unload time. Action: Unload Model. |
-| **egemma2 Watch** (widget) | A Stats card for Root Search: files indexed, the last run and how many problems. Actions: Open Watch Status, Run Watch Now. |
+| **Egemma2 Watch** (widget) | A Stats card for Root Search: files indexed, the last run and how many problems. Actions: Open Watch Status, Run Watch Now. |
 
 ## Setup
 
