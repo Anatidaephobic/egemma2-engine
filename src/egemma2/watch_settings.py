@@ -363,5 +363,10 @@ def report_problems(report: Optional[dict[str, Any]]) -> list[str]:
         problems.append(f"The last run waited: {stats['hold_reason']}.")
     quarantined = int(stats.get("files_quarantined") or 0)
     if quarantined:
-        problems.append(f"{quarantined} file{'s' if quarantined != 1 else ''} couldn't be read and were set aside.")
+        names = [Path(path).name for path in (stats.get("quarantined_files") or [])[:3]]
+        listed = f": {', '.join(names)}" + (", …" if quarantined > len(names) else "") if names else ""
+        problems.append(
+            f"{quarantined} file{'s' if quarantined != 1 else ''} couldn't be read and "
+            f"{'were' if quarantined != 1 else 'was'} set aside{listed}. They're tried again once they change."
+        )
     return problems

@@ -1254,6 +1254,11 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             f"{discovery(stats)}, skips={stats.discovery_skips}"
         )
         report_system_skips(stats)
+        if stats.files_quarantined:
+            names = ", ".join(Path(path).name for path in stats.quarantined_files[:5])
+            more = ", …" if stats.files_quarantined > min(5, len(stats.quarantined_files)) else ""
+            print(f"Set aside {stats.files_quarantined} file(s) that couldn't be read: {names}{more}. "
+                  "Watch tries them again once they change.")
     return 0
 
 

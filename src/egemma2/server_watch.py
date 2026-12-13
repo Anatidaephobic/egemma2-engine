@@ -326,6 +326,7 @@ def build_watch_router(
                 "chunks_backfilled": stats.get("chunks_backfilled_pass2"),
                 "files_deleted": stats.get("files_deleted"),
                 "files_quarantined": stats.get("files_quarantined"),
+                "quarantined_files": stats.get("quarantined_files") or [],
                 "timed_out": stats.get("timed_out_slice"),
                 "held": stats.get("held"),
                 "hold_reason": stats.get("hold_reason"),

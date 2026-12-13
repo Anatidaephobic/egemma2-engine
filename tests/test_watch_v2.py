@@ -2192,3 +2192,61 @@ def test_watch_include_system_indexes_bundles_and_opt_out_stops_new_work(tmp_pat
     (root / "Tool.app" / "Contents" / "new.md").write_text("A newly installed help page about scanner setup.")
     _run(dataclasses.replace(config, include_system=False))
     assert root / "Tool.app" / "Contents" / "new.md" not in paths()
+
+
+class _DecodingEmbedder(_FakePhaseEmbedder):
+    """Decodes each image file like the real engines do, so unreadable photos fail the same way."""
+
+    def embed_images(self, images, *, texts=None, dim: int = 256, max_soft_tokens=None) -> np.ndarray:
+        from egemma2.engine_common import load_image_input
+
+        for image in images:
+            for candidate in image if isinstance(image, (tuple, list)) else (image,):
+                load_image_input(candidate)
+        return super().embed_images(images, texts=texts, dim=dim, max_soft_tokens=max_soft_tokens)
+
+
+def test_watch_sets_aside_an_unreadable_photo_and_indexes_the_rest(tmp_path):
+    from _heic_sample import HEIC_BYTES
+    from PIL import Image
+
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    # Sorted ahead of the good files, like the Mac test folder where the run stopped after 4 files.
+    broken = root / "a-broken.heic"
+    broken.write_bytes(b"not a real HEIC photo")
+    (root / "b-photo.heic").write_bytes(HEIC_BYTES)
+    Image.new("RGB", (40, 30), (10, 200, 10)).save(root / "c-photo.jpg")
+    (root / "d-notes.md").write_text("Notes about the fox photos with enough words for a vector.")
+
+    stats = _run(config, _DecodingEmbedder())
+    assert stats.files_quarantined == 1
+    assert stats.quarantined_files == [str(broken)]
+    assert fs_guards.ExtractionQuarantine(config.state_dir).is_quarantined(broken)
+    with StoreV2(config.db_path) as store:
+        for name in ("b-photo.heic", "c-photo.jpg", "d-notes.md"):
+            record = store.get_file(root / name)
+            assert record is not None, name
+            assert store.get_neighbor_chunks(root / name, 0), name
+        assert store.get_file(broken) is None or not store.get_neighbor_chunks(broken, 0)
+
+    # The next run doesn't trip over it again, and the set-aside photo is retried once it changes.
+    again = _run(config, _DecodingEmbedder())
+    assert again.files_quarantined == 0 and not again.held
+    broken.write_bytes(HEIC_BYTES)
+    os.utime(broken, ns=(time.time_ns(), time.time_ns() + 5_000_000_000))
+    fixed = _run(config, _DecodingEmbedder())
+    assert fixed.files_quarantined == 0
+    with StoreV2(config.db_path) as store:
+        assert store.get_neighbor_chunks(broken, 0)
+
+
+def test_set_aside_files_show_in_the_run_report(tmp_path):
+    from egemma2 import watch_settings
+
+    report = {"state": "finished", "stats": {"files_quarantined": 4, "quarantined_files": [
+        "/p/a.heic", "/p/b.heic", "/p/c.jpg", "/p/d.png"]}}
+    (problem,) = watch_settings.report_problems(report)
+    assert problem.startswith("4 files couldn't be read and were set aside: a.heic, b.heic, c.jpg, …")
+    single = {"state": "finished", "stats": {"files_quarantined": 1, "quarantined_files": ["/p/a.heic"]}}
+    assert watch_settings.report_problems(single)[0].startswith("1 file couldn't be read and was set aside: a.heic.")

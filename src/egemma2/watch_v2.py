@@ -27,6 +27,7 @@ import numpy as np
 from . import _fsio, _iwork, _watch_cpu, _watch_discovery, _watch_reconcile, chunking_v2, fs_guards, media_v2, ranking_v2
 from ._watch_state import FileStage, QueuedFile, RootScan, WatchState
 from .engine import DEFAULT_MODEL_ID, has_audio_stream
+from .engine_common import ImageDecodeError
 from .macos_helper import MAX_HTML_RENDER_BYTES
 from .macos_helper import HelperClient as MacHelperClient
 from .linux_helper import LinuxHelperClient
@@ -398,6 +399,8 @@ class WatchStats:
     chunks_backfilled_pass2: int = 0
     dirs_embedded: int = 0
     files_quarantined: int = 0
+    # Files set aside in this slice because they couldn't be read (first _MAX_LISTED_SKIPS).
+    quarantined_files: list[str] = field(default_factory=list)
     held: bool = False
     hold_reason: Optional[str] = None
     timed_out_slice: bool = False
@@ -414,6 +417,9 @@ class WatchStats:
     discovery_skips: dict[str, int] = field(default_factory=dict)
     discovery_seconds: float = 0.0
     allow_notes: list[tuple[str, str]] = field(default_factory=list)  # (--allow entry, floor reason)
+
+
+_MAX_LISTED_SKIPS = 50
 
 
 def _classify_watch_kind(path: Path) -> Optional[str]:
@@ -978,6 +984,13 @@ def run_watch_slice(
         caps_applier(mem_lim, cache_lim)
         stats.mlx_caps_applied.append((phase, mem_lim, cache_lim))
 
+    def _set_aside(path: Path) -> None:
+        """Quarantine this version of a file that can't be read, so the run goes on without it."""
+        quarantine.quarantine_file(path)
+        stats.files_quarantined += 1
+        if len(stats.quarantined_files) < _MAX_LISTED_SKIPS:
+            stats.quarantined_files.append(str(path))
+
     def _extract(path: Path, fn: Callable[..., Any], *args: Any) -> Any:
         """Journal native or decoder work; don't quarantine model or store failures."""
         started = False
@@ -996,8 +1009,7 @@ def run_watch_slice(
             raise
         except Exception as exc:
             if started:
-                quarantine.quarantine_file(path)
-                stats.files_quarantined += 1
+                _set_aside(path)
             raise _ExtractionFailed from exc
         finally:
             if started:
@@ -1134,15 +1146,25 @@ def run_watch_slice(
         start: Optional[float] = None, end: Optional[float] = None,
     ) -> ChunkInput:
         key = _hash_key(f"v2|{bucket}", config.model_id, config.dim, f"{digest}|{prompt}")
+
+        def forward() -> np.ndarray:
+            try:
+                return active_embedder.embed_images(
+                    [tuple(images)] if prompt else images, texts=[prompt] if prompt else None, dim=config.dim,
+                )
+            except ImageDecodeError as exc:
+                # A photo the decoder can't read (corrupt, or a format with no decoder) must not stop
+                # the run: set this version aside like a failed extraction and go on.
+                _set_aside(item.path)
+                raise _ExtractionFailed from exc
+
         return _embed(
             ChunkInput(
                 0, key, bucket, loc_start=start, loc_end=end, sets_scale=sets_scale,
                 preview=(body or ocr or item.path.name)[:200], title=title or item.path.stem,
                 rel_path=item.rel_path, body=body, ocr_text=ocr,
             ),
-            lambda: active_embedder.embed_images(
-                [tuple(images)] if prompt else images, texts=[prompt] if prompt else None, dim=config.dim,
-            ),
+            forward,
             probe="text_probe" if prompt.removesuffix("<|image|>").strip() else None,
             path=item.path,
         )
@@ -1760,7 +1782,10 @@ def run_watch_slice(
                             continue
                     if all(path not in failed and _eligible_now(item, path) for path in gist.image_paths):
                         _activate_phase(phase)
-                        _index_gist(item, gist, key, readme)
+                        try:
+                            _index_gist(item, gist, key, readme)
+                        except ImageDecodeError:
+                            continue  # The unreadable photo is set aside on its own pass; retry the gist later.
                         gists_left -= 1
             finally:
                 phase_deadline = None

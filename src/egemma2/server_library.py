@@ -156,6 +156,10 @@ def _encode_jpeg(image: Any, size: int) -> bytes:
 def _image_thumbnail(path: Path, size: int) -> bytes:
     from PIL import Image
 
+    from .engine_common import register_heif
+
+    register_heif()  # HEIC/HEIF photos.
+
     with Image.open(path) as image:
         image.draft("RGB", (size, size))
         return _encode_jpeg(image, size)

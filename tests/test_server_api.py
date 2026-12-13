@@ -255,6 +255,29 @@ def test_thumbnails_for_photos_and_pdf_pages_only_from_the_index(api, tmp_path):
     assert client.get("/v1/thumbnail", params={"path": str(paths["photo"]), "size": 64}).status_code == 404
 
 
+def test_heic_photo_thumbnail_and_unreadable_photo(api, tmp_path):
+    from _heic_sample import HEIC_BYTES, HEIC_SIZE
+    from PIL import Image
+
+    client, app, paths, _q, _ = api
+    root = paths["photo"].parent
+    heic = root / "IMG_0001.HEIC"
+    heic.write_bytes(HEIC_BYTES)
+    broken = root / "broken.jpg"
+    broken.write_bytes(b"not a photo")
+    with StoreV2(app.state.db_path) as store:
+        d = store.upsert_directory(str(root), "root", scope="personal")
+        for ino, path in ((3001, heic), (3002, broken)):
+            store.upsert_vector(f"k_{ino}", _basis(1), dtype="float16")
+            _add_file(store, d, path, "image", "personal", [ChunkInput(0, f"k_{ino}", "image", preview=path.name)], ino)
+    r = client.get("/v1/thumbnail", params={"path": str(heic), "size": 48})
+    assert r.status_code == 200, r.text
+    with Image.open(io.BytesIO(r.content)) as img:
+        assert img.format == "JPEG" and max(img.size) == 48
+        assert img.size[0] / img.size[1] == pytest.approx(HEIC_SIZE[0] / HEIC_SIZE[1], rel=0.05)
+    assert client.get("/v1/thumbnail", params={"path": str(broken)}).status_code == 415
+
+
 def test_video_frame_thumbnail(api, tmp_path):
     cv2 = pytest.importorskip("cv2")
     client, _app, paths, _q, _ = api
@@ -317,7 +340,7 @@ def test_report_marks_a_stale_running_report_interrupted(tmp_path):
     done = watch_settings.read_report(db, now=later)
     assert done["state"] == "finished" and done["files_indexed"] is None
     assert watch_settings.report_problems(done) == [
-        "The last run waited: on battery.", "2 files couldn't be read and were set aside."]
+        "The last run waited: on battery.", "2 files couldn't be read and were set aside. They're tried again once they change."]
 
 
 # --- egemma2 watch --config and the run report ----------------------------------------
@@ -474,7 +497,7 @@ def test_run_now_status_and_widget_summary(fake_watch, tmp_path):
     summary = client.get("/v1/watch/summary").json()
     assert summary["state"] == "idle"
     assert summary["last_run"]["trigger"] == "server" and summary["last_run"]["files_scanned"] == 3
-    assert summary["problems"] == ["1 file couldn't be read and were set aside."]
+    assert summary["problems"] == ["1 file couldn't be read and was set aside. They're tried again once they change."]
 
     status = client.get("/v1/watch/status").json()
     assert status["running"] is False and status["last_run"]["state"] == "finished"

@@ -111,7 +111,7 @@ Neighbouring chunks for a hit's detail view:
 
 ### `GET /v1/thumbnail?path=…&chunk_index=0&size=256`
 
-Returns `image/jpeg`, at most `size` pixels on the long side (32 to 1024). Photos are resized; video hits
+Returns `image/jpeg`, at most `size` pixels on the long side (32 to 1024). Photos (HEIC included) are resized; video hits
 show the frame at the chunk's start time; PDF page hits render that page. `404` when the file isn't
 indexed, is gone, or has no picture; `415` when the picture can't be made on this system. Results are
 cached by path, size and modification time.
@@ -181,13 +181,15 @@ Small and cheap, for a widget that refreshes every 10 seconds or more:
   "files_indexed": 1520,
   "last_run": {"state": "finished", "trigger": "cli", "started_at": "…", "finished_at": "…",
                "duration_seconds": 41.2, "files_scanned": 12, "chunks_embedded": 30,
-               "chunks_backfilled": 0, "files_deleted": 1, "files_quarantined": 0,
+               "chunks_backfilled": 0, "files_deleted": 1, "files_quarantined": 0, "quarantined_files": [],
                "timed_out": false, "held": false, "hold_reason": null},
   "problems": []
 }
 ```
 
-`state` is `running`, `idle` or `never_run`.
+`state` is `running`, `idle` or `never_run`. A file Watch can't read (a corrupt photo, say) doesn't stop the
+run: it is set aside until it changes, counted in `files_quarantined`, named in `quarantined_files` (up to 50)
+and mentioned in `problems`.
 
 ### Run Now and Dry Run
 

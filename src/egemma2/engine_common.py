@@ -12,7 +12,7 @@ import sys
 from dataclasses import dataclass, field
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 import numpy as np
 from PIL import Image
@@ -234,28 +234,62 @@ def _decode_data_uri(uri: str) -> bytes:
     return base64.b64decode(b64)
 
 
+class ImageDecodeError(ValueError):
+    """An image file that can't be decoded: unknown format, corrupt, truncated, or too large."""
+
+
+_heif_registered: Optional[bool] = None
+
+
+def register_heif() -> bool:
+    """Let Pillow open HEIC/HEIF photos (decode only). Safe to call often; True when available."""
+    global _heif_registered
+    if _heif_registered is None:
+        try:
+            import pi_heif
+
+            pi_heif.register_heif_opener()
+            _heif_registered = True
+        except Exception:  # Missing wheel or broken native library: HEIC just stays unreadable.
+            _heif_registered = False
+    return _heif_registered
+
+
+def _decode_rgb(fp: Any, label: str) -> Image.Image:
+    register_heif()
+    try:
+        with Image.open(fp) as im:
+            return im.convert("RGB")
+    except (FileNotFoundError, PermissionError, IsADirectoryError):
+        raise  # Not a decoding problem; the caller reports a missing or unreadable path itself.
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        # OSError covers UnidentifiedImageError and truncated data.
+        raise ImageDecodeError(f"Can't read image {label}: {exc}") from exc
+
+
 def load_image_input(source: Union[str, Path, Image.Image, bytes]) -> Image.Image:
-    """Load an image from PIL.Image, local path, data URI, raw bytes, or HTTP URL."""
+    """Load an image from PIL.Image, local path, data URI, raw bytes, or HTTP URL.
+
+    Raises ``ImageDecodeError`` when the data isn't an image Pillow (with HEIC support) can decode.
+    """
     if isinstance(source, Image.Image):
         return source.convert("RGB")
     if isinstance(source, bytes):
-        with Image.open(io.BytesIO(source)) as im:
-            return im.convert("RGB")
+        return _decode_rgb(io.BytesIO(source), "from bytes")
     if isinstance(source, Path):
-        with Image.open(source.expanduser()) as im:
-            return im.convert("RGB")
+        path = source.expanduser()
+        return _decode_rgb(path, path.name)
     s = str(source).strip()
     if s.startswith("data:"):
-        with Image.open(io.BytesIO(_decode_data_uri(s))) as im:
-            return im.convert("RGB")
+        return _decode_rgb(io.BytesIO(_decode_data_uri(s)), "from data URI")
     if s.startswith(("http://", "https://")):
         import urllib.request
 
         with urllib.request.urlopen(s, timeout=30) as resp:
-            with Image.open(io.BytesIO(resp.read())) as im:
-                return im.convert("RGB")
-    with Image.open(Path(s).expanduser()) as im:
-        return im.convert("RGB")
+            data = resp.read()
+        return _decode_rgb(io.BytesIO(data), s)
+    path = Path(s).expanduser()
+    return _decode_rgb(path, path.name)
 
 
 def _decode_audio_ffmpeg(
