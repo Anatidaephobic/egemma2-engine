@@ -563,3 +563,45 @@ def test_server_stops_its_run_on_shutdown(tmp_path):
         client.post("/v1/watch/run")
     job = app.state.watch_runner.current()
     assert job is not None and job.state == "cancelled"
+
+
+def _folder_alias(tmp_path: Path, target: Path) -> Path:
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system can't make a folder link without extra rights")
+    return alias
+
+
+def test_paths_through_a_folder_link_find_the_indexed_file(api, tmp_path):
+    """Like /tmp and /private/tmp on macOS: a linked spelling finds the file Watch stored."""
+    client, _app, paths, _q, _calls = api
+    alias = _folder_alias(tmp_path, tmp_path / "library")
+    photo = alias / paths["photo"].name
+    r = client.get("/v1/thumbnail", params={"path": str(photo), "chunk_index": 0, "size": 32})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    ctx = client.get("/v1/context", params={"path": str(alias / "design.md"), "chunk_index": 0}).json()
+    assert ctx["found"] is True and ctx["path"] == str(paths["design"]) and ctx["chunks"]
+    assert ctx["contexts"]  # The folder note is found under the stored spelling.
+    similar = client.post("/v1/search/similar", json={"path": str(photo), "chunk_index": 0, "top_k": 3})
+    assert similar.status_code == 200 and similar.json()["path"] == str(paths["photo"])
+    assert str(paths["photo"]) not in {h["file_path"] for h in similar.json()["hits"]}
+
+
+def test_path_spellings_still_refuse_files_outside_the_index(api, tmp_path):
+    client, _app, paths, _q, _calls = api
+    alias = _folder_alias(tmp_path, tmp_path / "library")
+    stray = _png(tmp_path / "library" / "stray.png")  # In an indexed folder, but never indexed.
+    assert client.get("/v1/thumbnail", params={"path": str(alias / stray.name)}).status_code == 404
+    assert client.get("/v1/thumbnail", params={"path": str(stray)}).status_code == 404
+    outside = _png(tmp_path / "outside.png")
+    link = tmp_path / "library" / "link.png"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system can't make a file link without extra rights")
+    assert client.get("/v1/thumbnail", params={"path": str(link)}).status_code == 404
+    assert client.get("/v1/context", params={"path": str(link), "chunk_index": 0}).json()["found"] is False
+    r = client.post("/v1/search/similar", json={"path": str(alias / "link.png"), "chunk_index": 0})
+    assert r.status_code == 404

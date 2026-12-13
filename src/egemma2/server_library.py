@@ -80,6 +80,35 @@ def thumbnail_source(kind: str, bucket: Optional[str], loc_start: Optional[float
     return None
 
 
+def _path_spellings(raw: str) -> list[str]:
+    """Spellings of `raw` to look up, in order: as given, absolute, then with folder links resolved.
+
+    Watch stores roots fully resolved (/tmp becomes /private/tmp on macOS) and never follows a
+    file-name link, so after the exact spelling it tries the parent folders resolved, and only then
+    the whole path. A spelling counts only if the index already holds it, so this can't widen what
+    the endpoints read.
+    """
+    spellings = [raw]
+    try:
+        absolute = os.path.abspath(os.path.expanduser(raw))
+        spellings.append(absolute)
+        parent, leaf = os.path.split(absolute)
+        spellings.append(os.path.join(os.path.realpath(parent), leaf))
+        spellings.append(os.path.realpath(absolute))
+    except (OSError, ValueError):
+        pass
+    return list(dict.fromkeys(spellings))
+
+
+def indexed_file(store: Any, raw: str) -> tuple[str, Any]:
+    """The index's own path for `raw` and its record, or (`raw`, None) when it isn't indexed."""
+    for spelling in _path_spellings(raw):
+        record = store.get_file(spelling)
+        if record is not None:
+            return str(record.path), record
+    return raw, None
+
+
 def _context_rows(contexts: Any) -> list[dict[str, str]]:
     return [{"path_prefix": prefix, "description": desc} for prefix, desc in contexts]
 
@@ -299,7 +328,8 @@ def build_library_router(
         from .ranking_v2 import search_v2
 
         with open_store() as store:
-            chunks = store.get_neighbor_chunks(req.path, req.chunk_index, window=0)
+            path, source = indexed_file(store, req.path)
+            chunks = store.get_neighbor_chunks(path, req.chunk_index, window=0) if source is not None else []
             if not chunks:
                 raise HTTPException(status_code=404, detail="That file and chunk aren't in the index.")
             chunk = chunks[0]
@@ -323,14 +353,13 @@ def build_library_router(
                 group_by_file=True,
                 include_contexts=False,
             )
-            source = store.get_file(req.path)
-            source_id = source.id if source is not None else None
+            source_id = source.id
             rows = rows_for(
                 store, hits, top_k=req.top_k, formats=set(), with_thumbnail_only=req.with_thumbnail_only,
                 refetch_contexts=True,
                 skip=(lambda hit: hit.file_id == source_id) if not req.include_same_file else (lambda _hit: False),
             )
-        return {"path": req.path, "chunk_index": req.chunk_index, "count": len(rows), "hits": rows}
+        return {"path": path, "chunk_index": req.chunk_index, "count": len(rows), "hits": rows}
 
     @router.post("/v1/search")
     async def search(req: SearchRequest) -> dict[str, Any]:
@@ -358,11 +387,11 @@ def build_library_router(
     ) -> dict[str, Any]:
         def run() -> dict[str, Any]:
             with open_store() as store:
-                file_rec = store.get_file(path)
-                chunks = store.get_neighbor_chunks(path, chunk_index, window=window)
-                contexts = store.get_contexts_for_path(path)
+                indexed, file_rec = indexed_file(store, path)
+                chunks = store.get_neighbor_chunks(indexed, chunk_index, window=window) if file_rec else []
+                contexts = store.get_contexts_for_path(indexed)
             return {
-                "path": path,
+                "path": indexed,
                 "chunk_index": chunk_index,
                 "window": window,
                 "found": file_rec is not None,
@@ -444,8 +473,9 @@ def build_library_router(
         def run() -> bytes:
             # Only files that Watch or `index --deep` already took in, so this can't read anything else.
             with open_store() as store:
-                file_rec = store.get_file(path)
-                chunks = store.get_neighbor_chunks(path, chunk_index, window=0) if file_rec else []
+                # Look up and then read only the index's own spelling of the path.
+                indexed, file_rec = indexed_file(store, path)
+                chunks = store.get_neighbor_chunks(indexed, chunk_index, window=0) if file_rec else []
             if file_rec is None:
                 raise HTTPException(status_code=404, detail="That file isn't in the index.")
             chunk = chunks[0] if chunks else None
@@ -457,23 +487,23 @@ def build_library_router(
             if source is None:
                 raise HTTPException(status_code=404, detail="There's no picture for that hit.")
             try:
-                info = os.lstat(path)
+                info = os.lstat(indexed)
             except OSError:
                 raise HTTPException(status_code=404, detail="The file is no longer there.") from None
             if not stat.S_ISREG(info.st_mode):
                 raise HTTPException(status_code=404, detail="That path is no longer a regular file.")
-            key = (path, info.st_mtime_ns, info.st_size, source, chunk.loc_start if chunk else None, size)
+            key = (indexed, info.st_mtime_ns, info.st_size, source, chunk.loc_start if chunk else None, size)
             if (cached := thumbnails.get(key)) is not None:
                 return cached
             try:
                 if source == "image":
-                    data = _image_thumbnail(Path(path), size)
+                    data = _image_thumbnail(Path(indexed), size)
                 elif source == "video_frame":
                     assert chunk is not None and chunk.loc_start is not None
-                    data = _video_frame_thumbnail(Path(path), chunk.loc_start, size)
+                    data = _video_frame_thumbnail(Path(indexed), chunk.loc_start, size)
                 else:
                     assert chunk is not None and chunk.loc_start is not None
-                    data = _pdf_page_thumbnail(Path(path), int(chunk.loc_start), size, helper_factory)
+                    data = _pdf_page_thumbnail(Path(indexed), int(chunk.loc_start), size, helper_factory)
             except FileNotFoundError as exc:
                 # On macOS a PDF page needs the optional Egemma2Helper app.
                 raise HTTPException(status_code=404, detail=f"Can't draw this preview here: {exc}") from exc
