@@ -148,6 +148,8 @@ egemma2 serve --port 8174 --idle-timeout 300
 
 The server also offers search, find-similar, folder notes, thumbnails and Watch status/run routes over the v0.2 index for local clients such as a Raycast extension; see [`docs/SERVER_API.md`](docs/SERVER_API.md). It answers only on loopback with a local `Host` header and refuses browser requests that carry an `Origin`.
 
+The Raycast extension in [`raycast/`](raycast/README.md) (macOS and Windows) uses these routes: Search Files, Search Images, Watch Status, Manage Watch, Model Info and a Watch widget.
+
 An idle timeout or `POST /v1/unload` releases the MLX model weights and clears the MLX cache. The tokenizer and any loaded processor stay in host memory for reuse until server shutdown, so idle memory after inference can be higher than at a cold start.
 
 OpenAI-compatible `/v1/embeddings` call:

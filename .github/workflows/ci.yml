@@ -1,6 +1,6 @@
 name: CI
 
-# Weight-free tests on Linux, Apple Silicon macOS and Windows. Nothing here downloads
+# Weight-free tests on Linux, Apple Silicon macOS and Windows, plus the Raycast extension. Nothing here downloads
 # EmbeddingGemma 2: tests that need the real weights carry the `weights` marker and
 # are deselected, and the Hugging Face hub is forced offline.
 
@@ -81,3 +81,42 @@ jobs:
 
       - name: Test (weight-free)
         run: uv run --no-sync pytest -q -m "not weights" -rs
+
+      # The Raycast extension's client against a real `egemma2 serve` (tiny random-weight model).
+      - name: Set up Node (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: raycast/package-lock.json
+
+      - name: Raycast extension against the server (Linux)
+        if: runner.os == 'Linux'
+        working-directory: raycast
+        run: |
+          npm ci
+          npm run test:server
+
+  raycast:
+    name: Raycast extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: raycast
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: raycast/package-lock.json
+
+      - run: npm ci
+      # Raycast's build generates raycast-env.d.ts and type-checks; `ray lint` is left out because it
+      # looks the author up on raycast.com.
+      - run: npm run build
+      - run: npm run check
+      - run: npm test
