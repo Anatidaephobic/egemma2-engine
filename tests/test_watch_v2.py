@@ -1659,12 +1659,14 @@ def test_timed_discovery_resumes_and_gives_other_roots_a_turn(tmp_path, monkeypa
                     audio_decoder=lambda _: np.full(16000, 0.2, dtype=np.float32))
 
     first = run()
-    assert first.timed_out_slice and first.roots_partial == 2
+    # Each root fills a whole window of files (both are small enough to discover at once), and a
+    # timed slice gives each root a share, so the second root gets its turn in the first slice.
+    assert first.timed_out_slice and first.roots_partial == 0
     with StoreV2(config.db_path) as store:
-        assert 0 < store.stats()["files"] < 40
-        assert store.get_file(note) is None
+        assert 0 < sum(store.get_file(a / f"note-{i}.txt") is not None for i in range(40)) < 40
+        assert store.get_file(note) is not None
     second = run()
-    assert second.roots_partial == 1
+    assert second.timed_out_slice
     with StoreV2(config.db_path) as store:
         assert store.search_fts("foreshore")
         assert store.get_file(photo) and store.get_file(audio)
@@ -2344,3 +2346,117 @@ def test_sound_only_mp4_is_indexed_as_audio(tmp_path, monkeypatch):
     monkeypatch.setattr(watch_v2, "has_video_stream", lambda p: pytest.fail("checked again"))
     assert _run(config).chunks_embedded_pass1 == 0
     assert decoded == ["interview.mp4"]
+
+
+class _TowerCountingEmbedder(_FakePhaseEmbedder):
+    """Counts tower loads and unloads the way the real phase embedder makes them.
+
+    The real embedder loads a tower lazily on the first call that needs it and drops the
+    loaded one first, so each change of tower is one unload and one load.
+    """
+
+    def __init__(self, dim: int = 32) -> None:
+        super().__init__(dim)
+        self.loaded: str | None = None
+        self.loads: dict[str, int] = {"text": 0, "vision": 0, "audio": 0}
+        self.unloads = 0
+
+    def _use(self, phase: str) -> None:
+        if self.loaded != phase:
+            if self.loaded is not None:
+                self.unloads += 1
+            self.loads[phase] += 1
+            self.loaded = phase
+
+    @property
+    def switches(self) -> int:
+        return sum(self.loads.values())
+
+    def embed_texts(self, texts, **kwargs):
+        self._use("text")
+        return super().embed_texts(texts, **kwargs)
+
+    def embed_images(self, images, **kwargs):
+        self._use("vision")
+        return super().embed_images(images, **kwargs)
+
+    def embed_audio(self, waveforms, **kwargs):
+        self._use("audio")
+        return super().embed_audio(waveforms, **kwargs)
+
+    def unload(self) -> None:
+        if self.loaded is not None:
+            self.unloads += 1
+            self.loaded = None
+        super().unload()
+
+
+def _mixed_folder(root: Path, count: int) -> None:
+    """A folder that interleaves notes, photos and recordings, like a real home folder."""
+    from PIL import Image
+
+    for i in range(count):
+        kind = i % 3
+        if kind == 0:
+            (root / f"f{i:03d}.md").write_text(f"Meeting note number {i} with a few full sentences in it.")
+        elif kind == 1:
+            Image.new("RGB", (16, 16), (i * 7 % 255, 40, 90)).save(root / f"f{i:03d}.png")
+        else:
+            (root / f"f{i:03d}.wav").write_bytes(f"synthetic fixture {i}".encode())
+
+
+def _index_mixed(
+    tmp_path: Path, count: int, *, config: dict[str, Any] | None = None, **kwargs: Any,
+) -> tuple[_TowerCountingEmbedder, Any]:
+    cfg = _watch_config(tmp_path, **({"max_minutes": 0} | (config or {})))
+    _mixed_folder(cfg.roots[0], count)
+    embedder = _TowerCountingEmbedder()
+    stats = _run(cfg, embedder, telemetry_fn=dict, **kwargs,
+                 audio_decoder=lambda p: np.full(16000, 0.1 + int(p.stem[1:]) / 1000, dtype=np.float32))
+    return embedder, stats
+
+
+def test_mixed_folder_loads_each_tower_once_per_window(tmp_path, monkeypatch):
+    """Kata ctm3: a mixed folder used to swap towers about three times per 8 files."""
+    (tmp_path / "window").mkdir()
+    embedder, stats = _index_mixed(tmp_path / "window", 144)
+    assert stats.chunks_embedded_pass1 >= 144 and not stats.held
+    windows = -(-144 // watch_v2._FILES_PER_WINDOW)
+    assert all(0 < loads <= windows for loads in embedder.loads.values()), embedder.loads
+    assert embedder.switches <= 3 * windows == 9
+    # Caps are still set before every tower load.
+    assert len(stats.mlx_caps_applied) == embedder.switches
+
+    monkeypatch.setattr(watch_v2, "_FILES_PER_WINDOW", 8)  # The old 8-file batches, for comparison.
+    (tmp_path / "old").mkdir()
+    old, _ = _index_mixed(tmp_path / "old", 144)
+    assert old.switches >= 5 * embedder.switches, (old.loads, embedder.loads)
+
+
+def test_interrupted_window_resumes_without_embedding_twice(tmp_path):
+    cfg = _watch_config(tmp_path, max_minutes=0.05)
+    _mixed_folder(cfg.roots[0], 48)
+    clock = _WatchClock()
+    embedder = _TowerCountingEmbedder()
+    for method in ("embed_texts", "embed_images", "embed_audio"):
+        def slow(*args, _real=getattr(embedder, method), **kwargs):
+            clock.now += 0.25
+            return _real(*args, **kwargs)
+        setattr(embedder, method, slow)
+
+    def decode(path):
+        return np.full(16000, 0.1 + int(path.stem[1:]) / 1000, dtype=np.float32)
+
+    runs = []
+    for _ in range(20):
+        runs.append(_run(cfg, embedder, clock_fn=clock.monotonic, telemetry_fn=dict, audio_decoder=decode))
+        if not runs[-1].timed_out_slice:
+            break
+    assert len(runs) > 1 and runs[0].timed_out_slice, "the window should not fit in one 3-second slice"
+    with StoreV2(cfg.db_path) as store:
+        assert all(store.get_file(path) for path in cfg.roots[0].iterdir())
+    texts = [text for call in embedder.text_calls for text in call if text.startswith("title:")]
+    assert len(texts) == len(set(texts)) == 16
+    photos = [image for call in embedder.image_calls for image in call if isinstance(image, Path)]
+    assert len(photos) == len(set(photos)) == 16
+    assert sum(embedder.audio_calls) == 16
