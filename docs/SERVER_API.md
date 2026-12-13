@@ -93,7 +93,8 @@ apply to the file. `409` means the index was built with another model than the o
  "top_k": 10, "include_same_file": false, "with_thumbnail_only": false}
 ```
 
-Uses the stored vector of that chunk (no model load). Same response as `/v1/search` with `query: null`.
+Uses the stored vector of that chunk (no model load). Response: `{path, chunk_index, count, hits}`, with hits
+shaped as in `/v1/search`.
 `404` for an unknown chunk, `409` if the chunk has no vector.
 
 ### `GET /v1/context?path=…&chunk_index=…&window=2`

@@ -1,0 +1,128 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "egemma2",
+  "title": "Egemma2",
+  "description": "Search your files, photos, video frames and PDF pages with egemma2, the local EmbeddingGemma 2 index, and keep an eye on Watch.",
+  "icon": "extension-icon.png",
+  "author": "anatidaephobic",
+  "license": "MIT",
+  "categories": [
+    "Productivity",
+    "Developer Tools"
+  ],
+  "platforms": [
+    "macOS",
+    "Windows"
+  ],
+  "preferences": [
+    {
+      "name": "serverUrl",
+      "title": "Server URL",
+      "description": "Where egemma2 serve is running. Only this computer's own addresses work (127.0.0.1, localhost or [::1]).",
+      "type": "textfield",
+      "required": false,
+      "default": "http://127.0.0.1:8174",
+      "placeholder": "http://127.0.0.1:8174"
+    },
+    {
+      "name": "scope",
+      "title": "Search Scope",
+      "description": "Which part of the index to search.",
+      "type": "dropdown",
+      "required": false,
+      "default": "personal",
+      "data": [
+        {
+          "title": "Personal files",
+          "value": "personal"
+        },
+        {
+          "title": "Code",
+          "value": "code"
+        },
+        {
+          "title": "Everything",
+          "value": "all"
+        }
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "search-files",
+      "title": "Search Files",
+      "subtitle": "egemma2",
+      "description": "Search the egemma2 index by meaning and see the matching passage, its score and the folder notes.",
+      "mode": "view",
+      "keywords": [
+        "find",
+        "semantic",
+        "documents"
+      ]
+    },
+    {
+      "name": "search-images",
+      "title": "Search Images",
+      "subtitle": "egemma2",
+      "description": "Search photos, video frames and PDF pages in the egemma2 index as a grid of pictures.",
+      "mode": "view",
+      "keywords": [
+        "photos",
+        "pictures",
+        "video",
+        "pdf"
+      ]
+    },
+    {
+      "name": "watch-status",
+      "title": "Watch Status",
+      "subtitle": "egemma2",
+      "description": "See the folders Watch indexes, what the last run did, and start a run or a dry run.",
+      "mode": "view"
+    },
+    {
+      "name": "manage-watch",
+      "title": "Manage Watch",
+      "subtitle": "egemma2",
+      "description": "Choose the folders Watch indexes and the allow and deny rules.",
+      "mode": "view"
+    },
+    {
+      "name": "model-info",
+      "title": "Model Info",
+      "subtitle": "egemma2",
+      "description": "See which model egemma2 serve has loaded and how much memory it uses, and unload it.",
+      "mode": "view"
+    }
+  ],
+  "widgets": [
+    {
+      "name": "watch",
+      "title": "Egemma2 Watch",
+      "description": "Files indexed, the last Watch run and any problems.",
+      "interval": "1m"
+    }
+  ],
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray develop",
+    "lint": "ray lint",
+    "fix-lint": "ray lint --fix",
+    "check": "eslint . && prettier --check \"src/**/*.{ts,tsx}\" \"test/**/*.ts\" && tsc --noEmit",
+    "test": "vitest run test/unit",
+    "test:server": "vitest run test/server"
+  },
+  "dependencies": {
+    "@raycast/api": "^2.16.2",
+    "@raycast/utils": "^2.3.3"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^2.2.0",
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "eslint": "^9.39.5",
+    "prettier": "^3.10.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

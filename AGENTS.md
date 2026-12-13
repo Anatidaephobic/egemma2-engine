@@ -26,6 +26,7 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
 | `src/egemma2/cli.py` | `egemma2` CLI (`pull`, `info`, `embed`, `similarity`, `index [--deep]`, `search`, `context`, `probe-audio`, `probe-text`, `serve`, `mcp`, `watch`). |
 | `src/egemma2/server.py` | FastAPI on-demand server with idle auto-unload (`/v1/embeddings`, `/v1/embeddings/multimodal`, `/v1/audio/probe`, `/v1/text/probe`, `/v1/unload`). |
 | `src/egemma2/server_library.py`, `server_watch.py`, `watch_settings.py` | Local-client routes for Raycast: search, find similar, chunk context, folder notes, thumbnails; saved Watch settings (`watch --config`), run reports next to the index, Watch status/summary, Run Now and Dry Run in a subprocess. See `docs/SERVER_API.md`. |
+| `raycast/` | Raycast extension (TypeScript, API 2.16, macOS and Windows) over the HTTP routes: `src/lib/api.ts` client, thumbnail cache, five commands and the `watch` widget. `npm run check`, `npm test`, `npm run test:server` (real server, tiny model). See `raycast/README.md`. |
 | `src/egemma2/mcp_server.py` | Read-only stdio retrieval over the v0.2 index: `search` and `get_context`; separate from HTTP. |
 | `src/egemma2/assets/` | Frozen `.npz` probe weights (`audio_lid_probe.npz`, `audio_lid_probe_v2.npz`, `audio_lid_probe_v3.npz`, `text_lid_probe_v1.npz`, `text_role_probe_v1.npz`). |
 | `scripts/` | Colab training scripts (`colab_train_*.py`), OOD/multilingual evals (`eval_*.py`), HF bundle builder (`build_hf_text_probe_bundle.py`), `mlx_parity_ref.npz`, `probe_audio_batch.py`. |
