@@ -134,7 +134,10 @@ cached by path, size and modification time.
   "include": ["system"],
   "scope": "personal",
   "max_minutes": 5,
-  "on_battery": false
+  "on_battery": false,
+  "priority": "low",
+  "catch_up": "overnight",
+  "overnight_hours": [1, 7]
 }
 ```
 
@@ -144,6 +147,14 @@ cached by path, size and modification time.
 - `max_minutes`: the time budget for one run, busy-CPU waits included. `0` means no cap: the run goes until
   the work is done and waits out busy-CPU pauses, however long. Battery, Low Power and heat still stop any
   run at once.
+- `priority`: `low` (default) or `normal`. At `low`, each run lowers its own process priority, so your apps
+  always get the processor and disk first and Watch takes what's left. It keeps going, more slowly, while
+  you're busy, instead of pausing. At `normal` it runs at normal priority and pauses while other programs use
+  most of the CPU (90% on 8 or more cores). Battery, Low Power and heat stop it either way.
+- `catch_up`: `overnight` (default), `idle` or `off`: what the hourly catch-up job does while a first index
+  still has a backlog. `overnight` runs during `overnight_hours` (local hours `[start, end)`, default
+  `[1, 7]`, may wrap past midnight) at normal priority, keeping the computer awake while it runs. `idle`
+  runs up to 55 minutes at low priority once the computer has been idle for 15 minutes. `off` adds no runs.
 - Unknown keys or bad values get `400` with a readable `detail`.
 
 Response is the same as `GET`. `rules` lists each allow/deny entry with `status`: `applies`,
@@ -169,10 +180,13 @@ job that reads the file at each run, so later edits from Raycast take effect wit
 
 `last_run` is the report every real Watch run writes next to the index (`<db>.watch-report.json`), from the
 CLI, the scheduled job or the server: `{state, trigger, started_at, finished_at, duration_seconds, roots,
-scope, db_path, config_path, max_minutes, stats, error, files_indexed, version}`. `state` is `running`,
-`finished`, `failed`, `cancelled` or `interrupted` (a run that never finished). `trigger` is `server` for
-runs started through the API and `cli` for everything else, scheduled runs included (a launcher can set
-`EGEMMA2_WATCH_TRIGGER` to label its runs).
+scope, db_path, config_path, max_minutes, stats, error, files_indexed, files_indexed_at_start,
+files_per_minute, catch_up, priority, version}`. `state` is `running`, `finished`, `failed`, `cancelled` or
+`interrupted` (a run that never finished). `trigger` is `server` for runs started through the API,
+`catch_up` for catch-up runs and `cli` for everything else, scheduled runs included (a launcher can set
+`EGEMMA2_WATCH_TRIGGER` to label its runs). `catch_up` says why a catch-up run ran ("catching up
+overnight") and `priority` how the run was scheduled ("low priority (macOS background)"). A catch-up run
+that had nothing to do writes no report.
 
 ### `GET /v1/watch/summary` (widget)
 
@@ -188,9 +202,18 @@ Small and cheap, for a widget that refreshes every 10 seconds or more:
                "audio_waiting_files": 0, "missing_audio_tools": [],
                "timed_out": false, "held": false, "hold_reason": null},
   "waiting": null,
+  "catch_up": {"mode": "overnight", "overnight_hours": [1, 7], "backlog": true, "files_waiting": 5200,
+               "folders_waiting": 0, "still_finding_files": false, "folders_not_started": [],
+               "files_per_minute": 21.4, "estimate_minutes": 243.0},
   "problems": []
 }
 ```
+
+`catch_up` shows how far a first index has to go: `backlog` is true while a watched folder hasn't finished
+its first pass (`still_finding_files`, with `folders_waiting` still to look through) or found files wait to be
+indexed (`files_waiting`). `files_per_minute` is the speed of the last run that added at least 20 files in a
+minute or more, and `estimate_minutes` is the indexing time left at that speed; it is `null` until every file
+has been found, since the total isn't known yet. `/v1/watch/status` has the same `catch_up` object.
 
 `state` is `running`, `waiting`, `idle` or `never_run`. `waiting` means a run started here was paused by a
 safety hold and will try again by itself; then the `waiting` object is

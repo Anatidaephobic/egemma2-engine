@@ -326,6 +326,7 @@ def render_service_unit(
     watch_args: Sequence[fs_guards.PathLike],
     environment: Mapping[str, str] | None = None,
     description: str = "egemma2 background indexing slice (10 minutes, AC power only)",
+    catch_up: bool = False,
 ) -> str:
     """A oneshot user service equivalent to the macOS LaunchAgent's job.
 
@@ -333,7 +334,12 @@ def render_service_unit(
     stopped after 15 minutes as on Windows. systemd never starts a second copy
     of a oneshot service that is still running.
     """
-    args = _scheduled_args(watch_args)
+    if catch_up:
+        from .windows_platform import _catch_up_args
+
+        args = _catch_up_args(watch_args)
+    else:
+        args = _scheduled_args(watch_args)
     lines = [
         "[Unit]",
         f"Description={description}",
@@ -346,24 +352,33 @@ def render_service_unit(
     ]
     for key, value in sorted((environment or {}).items()):
         lines.append(f"Environment={systemd_quote(f'{key}={value}')}")
-    lines += [
-        "Nice=19",
-        "CPUSchedulingPolicy=idle",
-        "IOSchedulingClass=idle",
-        "TimeoutStartSec=15min",
-        "",
-    ]
+    if catch_up:
+        # The run sets its own priority (low while you might be using the computer, normal overnight)
+        # and its own time budget (up to the end of the overnight hours).
+        lines += ["TimeoutStartSec=8h", ""]
+    else:
+        lines += [
+            "Nice=19",
+            "CPUSchedulingPolicy=idle",
+            "IOSchedulingClass=idle",
+            "TimeoutStartSec=15min",
+            "",
+        ]
     return "\n".join(lines)
 
 
-def render_timer_unit(*, times: Iterable[str] = _DEFAULT_TIMES, unit_name: str = DEFAULT_UNIT_NAME) -> str:
-    """Twice-daily calendar timer. Missed runs are skipped (``Persistent=false``), as on Windows."""
+def render_timer_unit(
+    *, times: Iterable[str] = _DEFAULT_TIMES, unit_name: str = DEFAULT_UNIT_NAME, hourly: bool = False,
+) -> str:
+    """Twice-daily calendar timer (or hourly at :05 for catch-up). Missed runs are skipped
+    (``Persistent=false``), as on Windows."""
+    calendar = ["OnCalendar=*-*-* *:05:00"] if hourly else [f"OnCalendar=*-*-* {at}:00" for at in _check_times(times)]
     lines = [
         "[Unit]",
-        f"Description=Run {unit_name}.service twice a day",
+        f"Description=Run {unit_name}.service {'every hour' if hourly else 'twice a day'}",
         "",
         "[Timer]",
-        *(f"OnCalendar=*-*-* {at}:00" for at in _check_times(times)),
+        *calendar,
         "Persistent=false",
         "AccuracySec=1min",
         f"Unit={unit_name}.service",
@@ -404,11 +419,18 @@ def build_setup_plan(
     found = shutil.which("egemma2")
     egemma2 = str(Path(found).absolute()) if found else str(Path(sys.executable).with_name("egemma2"))
     carried = _carried_environment(env)
-    service = render_service_unit(
-        watch_args=[egemma2, "watch", "--db", str(db), *rule_args, "--", *roots], environment=carried,
-    )
+    watch_args = [egemma2, "watch", "--db", str(db), *rule_args, "--", *roots]
+    service = render_service_unit(watch_args=watch_args, environment=carried)
     timer = render_timer_unit(unit_name=unit_name)
     service_path, timer_path = units / f"{unit_name}.service", units / f"{unit_name}.timer"
+    catch_up_name = f"{unit_name}-catchup"
+    catch_up_service = render_service_unit(
+        watch_args=watch_args, environment=carried, catch_up=True,
+        description="egemma2 catch-up: extra indexing while a first index has a backlog (AC power only)",
+    )
+    catch_up_timer = render_timer_unit(unit_name=catch_up_name, hourly=True)
+    catch_up_service_path = units / f"{catch_up_name}.service"
+    catch_up_timer_path = units / f"{catch_up_name}.timer"
     dry_run = shlex.join([egemma2, "watch", "--dry-run", "--db", str(db), *rule_args, "--", *roots])
     return {
         "unit_name": unit_name,
@@ -421,6 +443,11 @@ def build_setup_plan(
         "environment": carried,
         "service_unit": service,
         "timer_unit": timer,
+        "catch_up_unit_name": catch_up_name,
+        "catch_up_service_path": str(catch_up_service_path),
+        "catch_up_timer_path": str(catch_up_timer_path),
+        "catch_up_service_unit": catch_up_service,
+        "catch_up_timer_unit": catch_up_timer,
         "instructions": [
             "Optional, for OCR of screenshots and scanned PDFs: install tesseract from your distribution "
             "(apt install tesseract-ocr, dnf install tesseract, pacman -S tesseract) or "
@@ -430,10 +457,13 @@ def build_setup_plan(
             f"Check a dry run first: {dry_run}",
             f"Enable the twice-daily timer (no root needed): systemctl --user daemon-reload && "
             f"systemctl --user enable --now {unit_name}.timer",
+            f"Optional, to build a first index faster: systemctl --user enable --now {catch_up_name}.timer. "
+            "It only works while the index has a backlog, as your catch_up setting says (overnight by "
+            "default: leave the computer on and plugged in overnight).",
             f"Check it with: systemctl --user list-timers {unit_name}.timer; "
             f"read its runs with: journalctl --user -u {unit_name}.service",
-            f"Remove it later with: systemctl --user disable --now {unit_name}.timer, then delete "
-            f"{service_path} and {timer_path}",
+            f"Remove it later with: systemctl --user disable --now {unit_name}.timer {catch_up_name}.timer, "
+            f"then delete {service_path}, {timer_path}, {catch_up_service_path} and {catch_up_timer_path}",
         ],
     }
 
@@ -441,7 +471,9 @@ def build_setup_plan(
 def write_units(plan: dict[str, Any]) -> list[Path]:
     """Write the plan's service and timer files; enabling them is left to the user."""
     written = []
-    for key, text in (("service_path", plan["service_unit"]), ("timer_path", plan["timer_unit"])):
+    files = [("service_path", "service_unit"), ("timer_path", "timer_unit"),
+             ("catch_up_service_path", "catch_up_service_unit"), ("catch_up_timer_path", "catch_up_timer_unit")]
+    for key, text in ((key, plan[unit]) for key, unit in files if plan.get(unit)):
         path = Path(plan[key])
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")

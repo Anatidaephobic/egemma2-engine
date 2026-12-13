@@ -958,6 +958,25 @@ def test_watch_uncapped_slice_still_stops_at_once_for_safety(tmp_path, reading):
     assert stats.cpu_wait_seconds == 30.0 and not config.db_path.exists()
 
 
+def test_watch_at_low_priority_keeps_going_while_the_cpu_is_busy(tmp_path):
+    """Kata kndz: at low priority the OS makes Watch wait for other apps, so busy CPU alone doesn't pause it."""
+    config = dataclasses.replace(_watch_config(tmp_path, max_minutes=0), pause_when_busy=False, priority="low priority (test)")
+    (config.roots[0] / "guide.md").write_text("This document contains a full sentence for indexing.")
+    clock = _WatchClock()
+    notices = []
+    stats = _run(config, _FakePhaseEmbedder(), clock_fn=clock.monotonic, sleep_fn=clock.sleep,
+                 telemetry_fn=lambda: {"non_self_cpu_load": 0.99}, on_cpu_wait=lambda: notices.append(clock.now))
+    assert not stats.held and stats.cpu_wait_seconds == 0.0 and notices == [] and clock.sleeps == []
+    assert stats.chunks_embedded_pass1 == 1 and stats.priority == "low priority (test)"
+
+
+@pytest.mark.parametrize("reading", [{"low_power": True}, {"on_battery": True}, {"thermal_state": "critical"}])
+def test_watch_at_low_priority_still_stops_for_safety(tmp_path, reading):
+    config = dataclasses.replace(_watch_config(tmp_path, max_minutes=0), pause_when_busy=False)
+    stats = _run(config, telemetry_fn=lambda: {"non_self_cpu_load": 0.2, **reading})
+    assert stats.held and not config.db_path.exists()
+
+
 @pytest.mark.parametrize("max_minutes", [-1, float("inf"), float("nan")])
 def test_watch_rejects_invalid_slice_budget(tmp_path, max_minutes):
     config = _watch_config(tmp_path, max_minutes=max_minutes)
@@ -1913,7 +1932,7 @@ def test_cli_watch_reports_cpu_deferral(tmp_path, monkeypatch, capsys, as_json):
         assert not captured.err
     else:
         assert "computer is busy" in captured.err
-        assert "deferred: Mac stayed busy" in captured.out
+        assert "deferred: the computer stayed busy" in captured.out
 
 
 def test_watch_reuses_active_phase_across_consecutive_same_phase_batches(tmp_path):

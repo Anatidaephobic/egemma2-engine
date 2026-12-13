@@ -357,6 +357,11 @@ class WatchConfig:
     include: tuple[str, ...] = ()  # Skipped-by-default categories to index: "system", "apps".
     allow: tuple[Path, ...] = ()  # Paths indexed over every built-in rule except the hard floor.
     deny: tuple[Path, ...] = ()  # Paths never indexed. Most specific entry wins; a tie goes to deny.
+    # Pause while other programs keep the CPU busy (fs_guards.evaluate_throttle). False when this
+    # process already runs at low priority, where the OS makes Watch wait instead, or for an overnight
+    # catch-up run. Battery, Low Power and heat holds apply either way.
+    pause_when_busy: bool = True
+    priority: str = "normal"  # How this process runs, in words, for the run's stats.
     first_share_chunks: int = 25
     extraction_slow_seconds: float = 10.0
     extraction_timeout_seconds: float = 45.0
@@ -431,6 +436,7 @@ class WatchStats:
     cpu_wait_seconds: float = 0.0
     cpu_wait_timed_out: bool = False
     cpu_busy_fraction: Optional[float] = None  # Last valid sample excluding this process.
+    priority: str = ""  # How this run was scheduled by the OS (WatchConfig.priority).
     roots_complete: int = 0
     roots_partial: int = 0
     roots_skipped: int = 0
@@ -921,7 +927,7 @@ def run_watch_slice(
         config.roots, config.scope, config.db_path, config.state_dir, include_system=config.include_system,
         include=config.include, allow=config.allow, deny=config.deny,
     )
-    stats = WatchStats(roots_partial=len(policies))
+    stats = WatchStats(roots_partial=len(policies), priority=config.priority)
     stats.allow_notes = [note for policy in policies.values() for note in policy.allow_notes]
     failed: set[Path] = set()
     approved: dict[Path, DiscoveredFile] = {}
@@ -945,6 +951,11 @@ def run_watch_slice(
             num_cores=cores,
             hid_idle_seconds=reading.get("hid_idle_seconds"),
         )
+        if not config.pause_when_busy:
+            # Low priority (or an overnight catch-up): the OS gives other programs the CPU first, so
+            # busy CPU alone doesn't pause Watch. Skip sampling; the safety holds still apply.
+            reading["non_self_cpu_load"] = None
+            return reading, fs_guards.evaluate_throttle(**inputs)
         if cpu_sampler is not None:
             # Ignore the installed helper's legacy getloadavg value, even when it is below 1.
             reading["non_self_cpu_load"] = None

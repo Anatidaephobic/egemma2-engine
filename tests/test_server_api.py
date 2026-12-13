@@ -495,7 +495,11 @@ def test_run_now_status_and_widget_summary(fake_watch, tmp_path):
     client, mode, db, unloads = fake_watch
     mode.write_text("ok")
     summary = client.get("/v1/watch/summary").json()
+    catch_up = summary.pop("catch_up")
     assert summary == {"state": "never_run", "files_indexed": None, "last_run": None, "waiting": None, "problems": []}
+    assert catch_up["mode"] == "overnight" and catch_up["overnight_hours"] == [1, 7]
+    assert catch_up["backlog"] is True and catch_up["still_finding_files"] is True
+    assert catch_up["estimate_minutes"] is None and catch_up["files_waiting"] == 0
     assert client.post("/v1/watch/run").status_code == 202
     job = _wait_for_job(client)
     assert job["state"] == "finished" and job["result"]["chunks_embedded_pass1"] == 7

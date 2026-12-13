@@ -410,6 +410,7 @@ def build_watch_router(
             "folders": _folder_counts(db, config.folders),
             "last_run": report,
             "job": job.to_dict() if job else None,
+            "catch_up": catch_up_progress(report),
             "problems": job_problems(job, watch_settings.report_problems(report)),
         }
 
@@ -454,7 +455,25 @@ def build_watch_router(
             "files_indexed": watch_settings._files_indexed(db),
             "last_run": last_run,
             "waiting": waiting,
+            "catch_up": catch_up_progress(report),
             "problems": problems,
+        }
+
+    def catch_up_progress(report: Optional[dict[str, Any]]) -> dict[str, Any]:
+        from . import catch_up
+
+        try:
+            config, _saved = watch_settings.load_watch_config(config_path())
+        except ValueError:
+            config = watch_settings.SavedWatchConfig.default()
+        backlog = catch_up.read_backlog(db_path(), config.folders, config.scope)
+        rate = (report or {}).get("files_per_minute")
+        return {
+            "mode": config.catch_up,
+            "overnight_hours": list(config.overnight_hours),
+            **backlog,
+            "files_per_minute": rate,
+            "estimate_minutes": catch_up.estimate_minutes(backlog, rate),
         }
 
     @router.post("/v1/watch/run", status_code=202)
