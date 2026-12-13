@@ -200,7 +200,8 @@ def create_app(
             if watcher_task is not None:
                 watcher_task.cancel()
             # A Watch run started here stops with the server; its progress so far stays saved.
-            await asyncio.to_thread(watch_runner.close)
+            # Called directly: the server is shutting down, so a short wait here blocks nothing.
+            watch_runner.close()
             engine.unload()
 
     app = FastAPI(
