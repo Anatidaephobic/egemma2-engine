@@ -286,13 +286,17 @@ def decode_text_bytes(data: bytes, *, complete: bool = True) -> str:
 
 
 def read_text_file(path: Union[str, Path], *, limit: Optional[int] = None) -> str:
-    """Read a text file in its own encoding, at most ``limit`` bytes of it (see ``decode_text_bytes``)."""
+    """Read a text file in its own encoding, at most ``limit`` bytes of it (see ``decode_text_bytes``).
+
+    Windows and old Mac line endings become ``\\n``, as with ``Path.read_text``.
+    """
     if limit is None:
         limit = MAX_TEXT_READ_BYTES
     with open(path, "rb") as fh:
         data = fh.read(limit + 1)
     complete = len(data) <= limit
-    return decode_text_bytes(data[:limit], complete=complete)
+    text = decode_text_bytes(data[:limit], complete=complete)
+    return text.replace("\r\n", "\n").replace("\r", "\n")  # Universal newlines, as text-mode reads did.
 
 
 class ImageDecodeError(ValueError):

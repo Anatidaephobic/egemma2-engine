@@ -47,7 +47,7 @@ def test_text_cut_at_the_limit_drops_the_split_character():
 def test_huge_text_files_are_read_only_partly(tmp_path):
     path = tmp_path / "server.log"
     line = "2026-12-13 INFO request handled in 12 ms\n"
-    path.write_text(line * 10_000, encoding="utf-8")
+    path.write_bytes((line * 10_000).encode())  # Exact bytes: no newline translation on Windows.
     text = read_text_file(path, limit=4096)
     assert len(text.encode()) <= 4096 and text.startswith(line)
     assert read_text_file(path) == line * 10_000  # Under the default limit: read whole.
@@ -69,5 +69,11 @@ def test_watch_reads_only_the_start_of_a_huge_text_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr(engine_common, "MAX_TEXT_READ_BYTES", 1000)
     path = tmp_path / "big.log"
-    path.write_text("x" * 5000)
+    path.write_bytes(b"x" * 5000)
     assert watch_v2._extract_file_text(path) == "x" * 1000
+
+
+def test_line_endings_become_newlines(tmp_path):
+    path = tmp_path / "windows.txt"
+    path.write_bytes(b"first\r\nsecond\rthird\n")
+    assert read_text_file(path) == "first\nsecond\nthird\n"
