@@ -80,13 +80,9 @@ def _add_media_args(parser: argparse.ArgumentParser) -> None:
 
 def _default_watch_root() -> Path:
     """~/Documents, the redirected Documents known folder on Windows, or XDG Documents on Linux."""
-    if sys.platform.startswith("linux"):
-        from .linux_platform import documents_dir as linux_documents_dir
+    from .watch_settings import default_watch_root
 
-        return linux_documents_dir()
-    from .windows_platform import documents_dir
-
-    return documents_dir()
+    return default_watch_root()
 
 
 def _peak_fields(mem: dict[str, Any]) -> dict[str, Any]:
@@ -977,15 +973,28 @@ def _cmd_probe_text(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
-    import uvicorn
-    from .server import create_app
+    import ipaddress
 
+    import uvicorn
+    from .server import LOOPBACK_HOSTS, create_app
+
+    try:
+        loopback = args.host == "localhost" or ipaddress.ip_address(args.host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        print(f"Warning: --host {args.host} lets other machines reach this server, including search over "
+              "your indexed files. Keep the default 127.0.0.1 unless you mean that.", file=sys.stderr)
     app = create_app(
         model_id=args.model,
         mode=args.mode,
         preload=args.preload,
         idle_timeout=args.idle_timeout,
         auto_upgrade=not args.strict_mode,
+        db_path=Path(args.db),
+        watch_state_dir=Path(args.state_dir),
+        watch_config_path=Path(args.watch_config) if args.watch_config else None,
+        allowed_hosts=LOOPBACK_HOSTS if loopback else None,
     )
     print(
         f"Starting egemma2 server on http://{args.host}:{args.port} "
@@ -1043,22 +1052,9 @@ def _allow_note_lines(notes: Iterable[tuple[str, str]]) -> list[str]:
 
 def _rule_entries(roots: Sequence[Path], allow: Sequence[Path], deny: Sequence[Path]) -> list[dict[str, str]]:
     """Each --allow/--deny entry and whether it can match anything under the watched roots."""
-    from . import fs_guards
+    from .watch_settings import rule_entries
 
-    tables = fs_guards.platform_tables()
-    folded_roots = [tables.fold(fs_guards._watch_path(root)) for root in roots]
-    entries = []
-    for flag, paths in (("allow", allow), ("deny", deny)):
-        for path in paths:
-            folded = tables.fold(fs_guards._watch_path(path))
-            if not any(folded.is_relative_to(root) or root.is_relative_to(folded) for root in folded_roots):
-                status = "outside_roots"
-            elif not os.path.lexists(path):
-                status = "missing"
-            else:
-                status = "applies"
-            entries.append({"flag": flag, "path": str(path), "status": status})
-    return entries
+    return rule_entries(roots, allow, deny)
 
 
 _RULE_STATUS_TEXT = {
@@ -1072,9 +1068,9 @@ def _rule_entry_lines(entries: Sequence[dict[str, str]]) -> list[str]:
     return [f"--{e['flag']} {e['path']}{_RULE_STATUS_TEXT[e['status']]}" for e in entries]
 
 
-def _watch_rule_args(args: argparse.Namespace) -> list[str]:
+def _watch_rule_args(args: argparse.Namespace, config_path: Optional[Path] = None) -> list[str]:
     """The folder-rule flags, to carry into a scheduled Watch command."""
-    out: list[str] = []
+    out: list[str] = ["--config", str(config_path)] if config_path is not None else []
     for category in sorted(set(args.include or ())):
         out += ["--include", category]
     if args.include_system:
@@ -1088,9 +1084,31 @@ def _watch_rule_args(args: argparse.Namespace) -> list[str]:
 def _cmd_watch(args: argparse.Namespace) -> int:
     from dataclasses import asdict
 
+    from . import watch_settings
     from .watch_v2 import WatchConfig, preview_watch, run_watch_slice
 
-    roots = tuple(Path(p).expanduser().absolute() for p in (args.paths or [str(_default_watch_root())]))
+    config_path: Optional[Path] = None
+    saved: Optional[watch_settings.SavedWatchConfig] = None
+    if args.config is not None:
+        config_path = (Path(args.config).expanduser() if args.config else
+                       watch_settings.default_watch_config_path()).absolute()
+        saved, exists = watch_settings.load_watch_config(config_path)
+        if not exists:
+            raise ValueError(f"No saved Watch settings at {config_path}. Save them with `egemma2 serve` "
+                             "(PUT /v1/watch/config) or leave out --config.")
+    explicit_roots = tuple(Path(p).expanduser().absolute() for p in args.paths or ())
+    roots = explicit_roots or (saved.folders if saved else (_default_watch_root().absolute(),))
+    scope = args.scope or (saved.scope if saved else "personal")
+    max_minutes = float(args.max_minutes if args.max_minutes is not None else
+                        (saved.max_minutes if saved else 10.0))
+    on_battery = bool(args.on_battery or (saved.on_battery if saved else False))
+    include = tuple(sorted(set(args.include or ()) | set(saved.include if saved else ())))
+    cli_allow = tuple(Path(p).expanduser().absolute() for p in args.allow or ())
+    cli_deny = tuple(Path(p).expanduser().absolute() for p in args.deny or ())
+    allow = tuple(dict.fromkeys((*(saved.allow if saved else ()), *cli_allow)))
+    deny = tuple(dict.fromkeys((*(saved.deny if saved else ()), *cli_deny)))
+    # A scheduled command that reads --config picks up the saved folders on every run.
+    setup_roots = list(explicit_roots) if explicit_roots or saved else list(roots)
     db_path = Path(args.db).expanduser().resolve()
     state_dir = Path(args.state_dir).expanduser().resolve()
 
@@ -1098,7 +1116,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         from .windows_platform import build_setup_plan as build_windows_plan
         from .windows_platform import write_task_xml
 
-        plan = build_windows_plan(watch_paths=list(roots), db_path=db_path, rule_args=_watch_rule_args(args))
+        plan = build_windows_plan(watch_paths=setup_roots, db_path=db_path,
+                                  rule_args=_watch_rule_args(args, config_path))
         if not args.dry_run:
             # Writes the task definition only; registering it is left to the user (see instructions).
             plan["task_xml_written"] = str(write_task_xml(plan))
@@ -1114,7 +1133,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         from .linux_platform import build_setup_plan as build_linux_plan
         from .linux_platform import write_units
 
-        plan = build_linux_plan(watch_paths=list(roots), db_path=db_path, rule_args=_watch_rule_args(args))
+        plan = build_linux_plan(watch_paths=setup_roots, db_path=db_path,
+                                rule_args=_watch_rule_args(args, config_path))
         if not args.dry_run:
             # Writes the unit files only; enabling the timer is left to the user (see instructions).
             plan["units_written"] = [str(path) for path in write_units(plan)]
@@ -1130,7 +1150,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     if args.setup:
         from .macos_helper import build_setup_plan, compile_helper_app
 
-        plan = build_setup_plan(watch_paths=list(roots), db_path=db_path, rule_args=_watch_rule_args(args))
+        plan = build_setup_plan(watch_paths=setup_roots, db_path=db_path,
+                                rule_args=_watch_rule_args(args, config_path), preflight_paths=list(roots))
         if not args.dry_run:
             compiled = compile_helper_app(Path(plan["app_dir"]))
             plan["compiled_binary"] = str(compiled)
@@ -1144,15 +1165,15 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         roots=roots,
         db_path=db_path,
         state_dir=state_dir,
-        scope=args.scope,
+        scope=scope,
         model_id=resolve_model_id(args.model),
         dim=int(args.dim),
-        max_minutes=float(args.max_minutes),
-        allow_on_battery=bool(args.on_battery),
+        max_minutes=max_minutes,
+        allow_on_battery=on_battery,
         include_system=bool(args.include_system),
-        include=tuple(sorted(set(args.include or ()))),
-        allow=tuple(Path(p).expanduser().absolute() for p in args.allow or ()),
-        deny=tuple(Path(p).expanduser().absolute() for p in args.deny or ()),
+        include=include,
+        allow=allow,
+        deny=deny,
     )
 
     def discovery(stats):
@@ -1181,7 +1202,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 "roots": [str(r) for r in roots],
                 "db_path": str(db_path),
                 "state_dir": str(state_dir),
-                "scope": args.scope,
+                "scope": scope,
+                "config_path": str(config_path) if config_path else None,
                 "model_id": config.model_id,
                 "dim": config.dim,
                 "max_minutes": config.max_minutes,
@@ -1209,7 +1231,16 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     def report_cpu_wait() -> None:
         print("Watch paused: Mac is busy. Checking again before the slice deadline.", file=sys.stderr, flush=True)
 
-    stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait)
+    report = watch_settings.start_report(
+        db_path, roots=roots, scope=scope, max_minutes=max_minutes, config_path=config_path,
+    )
+    try:
+        stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait)
+    except BaseException as exc:
+        watch_settings.finish_report(db_path, report, error=f"{type(exc).__name__}: {exc}" if str(exc)
+                                     else type(exc).__name__)
+        raise
+    watch_settings.finish_report(db_path, report, stats=asdict(stats))
     if args.json:
         print(json.dumps(asdict(stats), indent=2))
     else:
@@ -1398,6 +1429,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--idle-timeout", type=int, default=300, help="Seconds of inactivity before unloading weights from RAM (0=never). Default: 300.")
     p_srv.add_argument("--strict-mode", action="store_true", help="Disable automatic modality tower upgrade.")
     p_srv.add_argument("--log-level", default="info")
+    p_srv.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 index for search and Watch (default: {DEFAULT_DB_V2_PATH}).")
+    p_srv.add_argument("--state-dir", default=str(Path.home() / ".local" / "share" / "egemma2" / "watch_state"),
+                       help="Watch quarantine and extraction journal directory, for runs started by the server.")
+    p_srv.add_argument("--watch-config", default=None, metavar="PATH",
+                       help="Saved Watch settings file (default: ~/.local/share/egemma2/watch_config.json, "
+                            "or EGEMMA2_WATCH_CONFIG).")
     p_srv.set_defaults(func=_cmd_serve)
 
     # mcp
@@ -1413,15 +1450,24 @@ def build_parser() -> argparse.ArgumentParser:
     default_watch_state = Path.home() / ".local" / "share" / "egemma2" / "watch_state"
     p_watch = sub.add_parser("watch", help="Run a throttled three-phase, two-pass v0.2 background indexing slice.")
     _add_dtype_arg(p_watch)
-    p_watch.add_argument("paths", nargs="*", default=[str(_default_watch_root())], help="Root directory/directories to scan.")
+    p_watch.add_argument("paths", nargs="*", default=[],
+                         help="Root directory/directories to scan (default: the saved --config folders, else Documents).")
     p_watch.add_argument("--db", default=str(DEFAULT_DB_V2_PATH), help=f"v0.2 SQLite index path (default: {DEFAULT_DB_V2_PATH}).")
     p_watch.add_argument("--state-dir", default=str(default_watch_state), help="Quarantine & extraction journal directory.")
-    p_watch.add_argument("--scope", choices=["personal", "code"], default="personal", help="Indexing scope (default: personal).")
+    p_watch.add_argument("--scope", choices=["personal", "code"], default=None,
+                         help="Indexing scope (default: the saved --config scope, else personal).")
     p_watch.add_argument("--model", default=DEFAULT_MODEL_ID, help=f"HF model ID or alias. Default: {DEFAULT_MODEL_ID}")
     p_watch.add_argument("--dim", type=int, default=256, help="Matryoshka embedding dimension (default: 256).")
     p_watch.add_argument(
-        "--max-minutes", type=float, default=10.0,
-        help="Work-slice wall-clock cap including CPU waits (default: 10.0; 0 disables the cap and CPU retries).",
+        "--max-minutes", type=float, default=None,
+        help="Work-slice wall-clock cap including CPU waits (default: the saved --config value, else 10.0; "
+             "0 disables the cap and CPU retries).",
+    )
+    p_watch.add_argument(
+        "--config", nargs="?", const="", default=None, metavar="PATH",
+        help="Read folders, folder rules, scope, time cap and battery choice from saved Watch settings "
+             "(default file: ~/.local/share/egemma2/watch_config.json, or EGEMMA2_WATCH_CONFIG). Paths given "
+             "here replace the saved folders; --allow, --deny and --include add to the saved rules.",
     )
     p_watch.add_argument("--on-battery", action="store_true", help="Allow indexing while running on battery power.")
     p_watch.add_argument(

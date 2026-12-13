@@ -330,7 +330,7 @@ def test_sqlite_index_and_cross_modal_search(media_fixtures: dict[str, Path], tm
 
 def test_http_server_openai_and_multimodal(media_fixtures: dict[str, Path]):
     app = create_app(idle_timeout=0)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8174") as client:
         # Lazy startup: model not yet loaded
         health0 = client.get("/health").json()
         assert health0["status"] == "ok"
@@ -675,7 +675,7 @@ def test_text_linear_probe(media_fixtures: dict[str, Path], tmp_path: Path, caps
 
     # 6. FastAPI /v1/text/probe and /v1/embeddings/multimodal text_probe field
     app = create_app(idle_timeout=0)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8174") as client:
         r_tp = client.post(
             "/v1/text/probe",
             json={"text": ["This is a short English sentence.", "Este texto está em português."]},

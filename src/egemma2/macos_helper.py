@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from . import fs_guards
 
@@ -143,14 +143,18 @@ def build_setup_plan(
     db_path: fs_guards.PathLike = Path.home() / ".local/share/egemma2/index_v2.db",
     signer_cn: str = DEFAULT_SIGNER_CN,
     rule_args: Sequence[str] = (),
+    preflight_paths: Optional[Iterable[fs_guards.PathLike]] = None,
 ) -> dict[str, Any]:
     """Return setup artifacts and instructions; never build, sign, or install anything.
 
     `rule_args` are the folder-rule flags carried into the LaunchAgent's watch command.
+    `preflight_paths` are the folders to check access to, when they aren't `watch_paths`
+    (a command that reads saved settings with --config names no folders itself).
     """
     app, plist, db = map(_absolute, (app_dir, plist_path, db_path))
     helper = app / _EXECUTABLE
     roots = [str(_absolute(path)) for path in watch_paths]
+    checked = roots if preflight_paths is None else [str(_absolute(path)) for path in preflight_paths]
     # launchd does not inherit the interactive shell's PATH.
     egemma2 = _absolute(shutil.which("egemma2") or Path.home() / ".local/bin/egemma2")
     launchd = render_launchd_plist(
@@ -172,7 +176,7 @@ def build_setup_plan(
             "Reuse that identity on rebuilds.",
             f"Compile the app, then sign it with {shlex.join(['/usr/bin/codesign', '--force', '--sign', signer_cn, str(app)])}.",
             f"Add {app} in System Settings → Privacy & Security → Full Disk Access before scheduling the job.",
-            f"Verify each scan root after granting access: {shlex.join([str(helper), 'preflight', *roots])}. "
+            f"Verify each scan root after granting access: {shlex.join([str(helper), 'preflight', *checked])}. "
             "Do not schedule the watch if any root is unreadable.",
             f"Create {_DEFAULT_LOG_DIR} and {plist.parent}, save the LaunchAgent plist at {plist}, then run "
             f'launchctl bootstrap "gui/$(id -u)" {shlex.quote(str(plist))}.',

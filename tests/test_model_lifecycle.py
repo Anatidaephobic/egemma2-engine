@@ -116,7 +116,7 @@ def test_http_unload_and_reload_keep_preprocessing_until_shutdown(fake_loader):
     tokenizer = engine._tokenizer
     processor = engine._processor
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8174") as client:
         fake_loader.events.clear()
         response = client.post("/v1/unload")
         assert response.status_code == 200
