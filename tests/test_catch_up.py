@@ -114,16 +114,17 @@ def test_backlog_follows_the_first_pass_and_the_queue(tmp_path):
 
 # --- settings and the CLI ----------------------------------------------------------------------------------
 
-def test_saved_settings_take_priority_and_catch_up():
-    config = watch_settings.SavedWatchConfig.from_dict({"folders": ["/x"]})
+def test_saved_settings_take_priority_and_catch_up(tmp_path):
+    folder = str(tmp_path)  # A full path on every system ("/x" is not one on Windows).
+    config = watch_settings.SavedWatchConfig.from_dict({"folders": [folder]})
     assert (config.priority, config.catch_up, config.overnight_hours) == ("low", "overnight", (1, 7))
     chosen = watch_settings.SavedWatchConfig.from_dict(
-        {"folders": ["/x"], "priority": "normal", "catch_up": "idle", "overnight_hours": [22, 6]})
+        {"folders": [folder], "priority": "normal", "catch_up": "idle", "overnight_hours": [22, 6]})
     assert chosen.to_dict()["overnight_hours"] == [22, 6] and chosen.to_dict()["catch_up"] == "idle"
     for bad in ({"priority": "high"}, {"catch_up": "always"}, {"overnight_hours": [3, 3]},
                 {"overnight_hours": [1, 24]}, {"overnight_hours": "1-7"}):
         with pytest.raises(ValueError):
-            watch_settings.SavedWatchConfig.from_dict({"folders": ["/x"], **bad})
+            watch_settings.SavedWatchConfig.from_dict({"folders": [folder], **bad})
 
 
 def _save(tmp_path: Path, **extra) -> tuple[Path, Path]:
