@@ -111,7 +111,7 @@ Neighbouring chunks for a hit's detail view:
 
 ### `GET /v1/thumbnail?path=…&chunk_index=0&size=256`
 
-Returns `image/jpeg`, at most `size` pixels on the long side (32 to 1024). Photos (HEIC included) are resized; video hits
+Returns `image/jpeg`, at most `size` pixels on the long side (32 to 1024). Photos (HEIC, HEIF and AVIF included) are resized and turned upright; video hits
 show the frame at the chunk's start time; PDF page hits render that page. `404` when the file isn't
 indexed, is gone, or has no picture; `415` when the picture can't be made on this system. Results are
 cached by path, size and modification time.
@@ -182,6 +182,7 @@ Small and cheap, for a widget that refreshes every 10 seconds or more:
   "last_run": {"state": "finished", "trigger": "cli", "started_at": "…", "finished_at": "…",
                "duration_seconds": 41.2, "files_scanned": 12, "chunks_embedded": 30,
                "chunks_backfilled": 0, "files_deleted": 1, "files_quarantined": 0, "quarantined_files": [],
+               "audio_waiting_files": 0, "missing_audio_tools": [],
                "timed_out": false, "held": false, "hold_reason": null},
   "problems": []
 }
@@ -190,6 +191,15 @@ Small and cheap, for a widget that refreshes every 10 seconds or more:
 `state` is `running`, `idle` or `never_run`. A file Watch can't read (a corrupt photo, say) doesn't stop the
 run: it is set aside until it changes, counted in `files_quarantined`, named in `quarantined_files` (up to 50)
 and mentioned in `problems`.
+
+Sound needs ffmpeg. When it isn't installed, `missing_audio_tools` names what's missing and the sound in
+`audio_waiting_files` audio and video files waits: those files are not set aside, video pictures are still
+indexed, and the first run after ffmpeg is installed picks the sound up. Video files with no picture track
+(sound-only `.mp4`, say) are indexed as audio.
+
+Photos are read upright (EXIF rotation), and photos over 40 megapixels are read at 4096 pixels on the long side;
+over 400 megapixels they are set aside. Text files are read in UTF-8, UTF-16 or Windows-1252 (Latin-1), and only
+their first 8 MB are indexed.
 
 ### Run Now and Dry Run
 

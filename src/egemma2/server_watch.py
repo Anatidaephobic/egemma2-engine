@@ -327,6 +327,8 @@ def build_watch_router(
                 "files_deleted": stats.get("files_deleted"),
                 "files_quarantined": stats.get("files_quarantined"),
                 "quarantined_files": stats.get("quarantined_files") or [],
+                "audio_waiting_files": stats.get("audio_waiting_files") or 0,
+                "missing_audio_tools": stats.get("missing_audio_tools") or [],
                 "timed_out": stats.get("timed_out_slice"),
                 "held": stats.get("held"),
                 "hold_reason": stats.get("hold_reason"),

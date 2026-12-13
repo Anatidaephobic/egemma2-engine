@@ -34,7 +34,7 @@ _CACHE_HEADER = b"Signature: 8a477f597d28d172789f06886806bc55"
 _TS_OFFSETS = ((0, 188, 376), (4, 196, 388))
 _TS_EXTENSIONS = frozenset({".ts", ".mts", ".m2ts"})
 _MEDIA_EXTENSIONS = {
-    "image": frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic"}),
+    "image": frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".heif", ".avif"}),
     "audio": frozenset({".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".aiff"}),
     "video": frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}) | _TS_EXTENSIONS,
 }

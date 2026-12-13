@@ -37,6 +37,7 @@ from .engine_common import (
     format_text_with_task,
     has_audio_stream,
     load_audio_input,
+    read_text_file,
     resolve_model_id,
 )
 from .store import classify_file
@@ -996,7 +997,7 @@ class EngineBase:
             raise ValueError(f"Unsupported file extension for {p.name}")
 
         if modality in ("text", "code"):
-            raw_text = p.read_text(encoding="utf-8", errors="replace")
+            raw_text = read_text_file(p)
             content = raw_text[:max_text_chars]
             preview = " ".join(content[:220].split())
             vec = self.embed_texts(

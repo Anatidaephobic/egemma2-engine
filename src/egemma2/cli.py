@@ -1259,6 +1259,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             more = ", …" if stats.files_quarantined > min(5, len(stats.quarantined_files)) else ""
             print(f"Set aside {stats.files_quarantined} file(s) that couldn't be read: {names}{more}. "
                   "Watch tries them again once they change.")
+        if stats.audio_waiting_files:
+            print(f"The sound in {stats.audio_waiting_files} audio or video file(s) is waiting for ffmpeg. "
+                  f"Install it ({stats.ffmpeg_install_hint}) and the next run indexes it.")
     return 0
 
 

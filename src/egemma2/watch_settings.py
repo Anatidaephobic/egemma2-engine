@@ -369,4 +369,13 @@ def report_problems(report: Optional[dict[str, Any]]) -> list[str]:
             f"{quarantined} file{'s' if quarantined != 1 else ''} couldn't be read and "
             f"{'were' if quarantined != 1 else 'was'} set aside{listed}. They're tried again once they change."
         )
+    waiting = int(stats.get("audio_waiting_files") or 0)
+    if waiting:
+        hint = stats.get("ffmpeg_install_hint")
+        how = "" if not hint else f" (install it with {hint})" if hint.startswith("your ") else f" (install it with `{hint}`)"
+        many = waiting != 1
+        problems.append(
+            f"The sound in {waiting} audio or video file{'s' if many else ''} is waiting for ffmpeg{how}. "
+            f"{'They are' if many else 'It is'} indexed on the next run after ffmpeg is installed."
+        )
     return problems
