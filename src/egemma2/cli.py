@@ -1251,7 +1251,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         print(json.dumps(asdict(stats), indent=2))
     else:
         if stats.cpu_wait_timed_out:
-            print("Watch deferred: Mac stayed busy until the slice deadline. Any progress is saved for the next run.")
+            print("Watch deferred: the computer stayed busy until the slice deadline. Any progress is saved for the next run.")
         print(
             f"Watch slice finished: phases={stats.phase_order}, scanned={stats.files_scanned}, "
             f"moved={stats.files_moved}, pass1={stats.chunks_embedded_pass1}, "

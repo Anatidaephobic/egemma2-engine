@@ -53,6 +53,10 @@ def _now_iso(ts: Optional[float] = None) -> str:
     return datetime.fromtimestamp(time.time() if ts is None else ts, tz=timezone.utc).isoformat(timespec="seconds")
 
 
+def _iso_in(seconds: float) -> str:
+    return _now_iso(time.time() + seconds)
+
+
 def _parse_iso(value: Any) -> Optional[float]:
     if not isinstance(value, str):
         return None
@@ -349,6 +353,21 @@ def read_report(db_path: Path, *, now: Optional[float] = None) -> Optional[dict[
     return data
 
 
+def plain_hold_reason(reason: Any) -> str:
+    """Turn a Watch hold reason (`thermal=...,low_power=...`) into words for a person."""
+    text = str(reason or "")
+    if "another Watch" in text:
+        return "another Watch run is using the index"
+    fields = dict(part.split("=", 1) for part in text.split(",") if "=" in part)
+    if fields.get("low_power") == "True":
+        return "Low Power Mode is on"
+    if fields.get("on_battery") == "True":
+        return "the computer is on battery"
+    if fields.get("thermal_state") in {"serious", "critical"} or fields.get("thermal") in {"serious", "critical"}:
+        return "the computer is too hot"
+    return text or "the computer was busy"
+
+
 def report_problems(report: Optional[dict[str, Any]]) -> list[str]:
     """Plain-language problems in a report, for a status line or widget."""
     if not report:
@@ -361,7 +380,7 @@ def report_problems(report: Optional[dict[str, Any]]) -> list[str]:
         problems.append("The last run stopped before it could finish (the process ended early).")
     stats = report.get("stats") or {}
     if stats.get("held") and stats.get("hold_reason"):
-        problems.append(f"The last run waited: {stats['hold_reason']}.")
+        problems.append(f"The last run paused because {plain_hold_reason(stats['hold_reason'])}.")
     quarantined = int(stats.get("files_quarantined") or 0)
     if quarantined:
         names = [Path(path).name for path in (stats.get("quarantined_files") or [])[:3]]

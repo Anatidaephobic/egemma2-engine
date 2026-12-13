@@ -187,11 +187,15 @@ Small and cheap, for a widget that refreshes every 10 seconds or more:
                "chunks_backfilled": 0, "files_deleted": 1, "files_quarantined": 0, "quarantined_files": [],
                "audio_waiting_files": 0, "missing_audio_tools": [],
                "timed_out": false, "held": false, "hold_reason": null},
+  "waiting": null,
   "problems": []
 }
 ```
 
-`state` is `running`, `idle` or `never_run`. A file Watch can't read (a corrupt photo, say) doesn't stop the
+`state` is `running`, `waiting`, `idle` or `never_run`. `waiting` means a run started here was paused by a
+safety hold and will try again by itself; then the `waiting` object is
+`{"reason": "the computer is on battery", "resume_at": "…", "attempts": 2}` and `problems` says the same in a
+sentence. Otherwise `waiting` is `null`. A file Watch can't read (a corrupt photo, say) doesn't stop the
 run: it is set aside until it changes, counted in `files_quarantined`, named in `quarantined_files` (up to 50)
 and mentioned in `problems`.
 
@@ -211,9 +215,20 @@ their first 8 MB are indexed.
   model the index was built with. `409` if a run is already going (from the server, or a real run from
   anywhere else).
 - `GET /v1/watch/run` → `{job}` or `{job: null}`.
-- `POST /v1/watch/run/cancel` → stops the server's run; `404` if none.
+- `POST /v1/watch/run/cancel` → stops the server's run, or the wait before its next try; `404` if none.
 
-`job`: `{id, dry_run, state, started_at, finished_at, exit_code, result, error, stderr_tail}`, with `state`
-`running`, `finished`, `failed` or `cancelled`. For a dry run, `result` is the plan
+`job`: `{id, dry_run, state, started_at, finished_at, exit_code, result, error, stderr_tail, attempts,
+will_resume, resume_at, waiting_reason, gave_up}`, with `state` `running`, `waiting`, `finished`, `failed` or
+`cancelled`.
+
+A real run that a safety hold stops (on battery, Low Power Mode, too hot, or another Watch run using the index)
+doesn't end there. The job goes to `waiting`, with `will_resume: true`, the plain reason in `waiting_reason`
+and the next try in `resume_at`, and tries again after 1, 2, 5 and 10 minutes, then every 30 minutes. Each try
+checks the holds before loading anything, so a try while the hold lasts ends at once, and each try gets the
+saved `max_minutes` budget again. `attempts` counts the tries. While a run waits, `POST /v1/watch/run` means
+"try now" and returns the same job, a dry run gets `409`, and `POST /v1/watch/run/cancel` ends the wait. After a
+day of holds the job finishes with `gave_up: true` and a line in `problems`. A run that ends because it reached
+its time cap, or because the computer stayed busy until then, does not wait: the next scheduled run picks up
+where it left off. The wait ends when the server stops. For a dry run, `result` is the plan
 (`{dry_run: true, roots, scope, …, files: […]}`) and nothing is embedded. For a real run, `result` is the
 run's stats. Poll `GET /v1/watch/run` every second or two while `state` is `running`.

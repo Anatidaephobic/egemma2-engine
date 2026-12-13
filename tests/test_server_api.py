@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from egemma2 import watch_settings
 from egemma2.cli import main
 from egemma2.server import create_app
+from egemma2.server_watch import WatchJobRunner
 from egemma2.store_v2 import ChunkInput, StoreV2
 from egemma2.watch_v2 import WatchStats
 
@@ -340,7 +341,7 @@ def test_report_marks_a_stale_running_report_interrupted(tmp_path):
     done = watch_settings.read_report(db, now=later)
     assert done["state"] == "finished" and done["files_indexed"] is None
     assert watch_settings.report_problems(done) == [
-        "The last run waited: on battery.", "2 files couldn't be read and were set aside. They're tried again once they change."]
+        "The last run paused because on battery.", "2 files couldn't be read and were set aside. They're tried again once they change."]
 
 
 # --- egemma2 watch --config and the run report ----------------------------------------
@@ -463,6 +464,14 @@ _FAKE_CLI = textwrap.dedent('''
         print("Error: the index uses another model", file=sys.stderr)
         sys.exit(2)
     stats = {"files_scanned": 3, "chunks_embedded_pass1": 7, "files_quarantined": 1, "timed_out_slice": False}
+    if mode.startswith("held"):
+        # "held2" pauses for battery on the first two runs, then gets through; "held" always pauses.
+        runs = Path(str(db) + ".runs")
+        count = int(runs.read_text()) + 1 if runs.exists() else 1
+        runs.write_text(str(count))
+        if count <= int(mode[4:] or 10**9):
+            stats = {"files_scanned": 0, "chunks_embedded_pass1": 0, "files_quarantined": 0, "held": True,
+                     "hold_reason": "thermal=nominal,low_power=False,on_battery=True,cpu_busy_fraction=0.1"}
     watch_settings.finish_report(db, report, stats=stats)
     print(json.dumps(stats))
 ''')
@@ -486,7 +495,7 @@ def test_run_now_status_and_widget_summary(fake_watch, tmp_path):
     client, mode, db, unloads = fake_watch
     mode.write_text("ok")
     summary = client.get("/v1/watch/summary").json()
-    assert summary == {"state": "never_run", "files_indexed": None, "last_run": None, "problems": []}
+    assert summary == {"state": "never_run", "files_indexed": None, "last_run": None, "waiting": None, "problems": []}
     assert client.post("/v1/watch/run").status_code == 202
     job = _wait_for_job(client)
     assert job["state"] == "finished" and job["result"]["chunks_embedded_pass1"] == 7
@@ -552,6 +561,82 @@ def test_one_run_at_a_time_cancel_and_failure(fake_watch):
     assert "The last run started here failed: Error: the index uses another model" in problems
     report = watch_settings.read_report(db)
     assert report["state"] == "failed" and report["error"] == "Error: the index uses another model"
+
+
+def _wait_for_state(client, state, timeout=60.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = client.get("/v1/watch/run").json()["job"]
+        if job and job["state"] == state:
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"Watch job never reached {state}")
+
+
+def test_a_held_server_run_waits_and_resumes_by_itself(fake_watch):
+    client, mode, db, _ = fake_watch
+    client.app.state.watch_runner._backoff = (0.3, 0.3)
+    mode.write_text("held2")
+    assert client.post("/v1/watch/run").status_code == 202
+    waiting = _wait_for_state(client, "waiting")
+    assert waiting["will_resume"] is True and waiting["resume_at"]
+    assert waiting["waiting_reason"] == "the computer is on battery"
+    summary = client.get("/v1/watch/summary").json()
+    if summary["state"] == "waiting":  # It may already be on its next try.
+        assert summary["waiting"]["reason"] == "the computer is on battery"
+        assert any(line.startswith("Watch is waiting to resume because the computer is on battery.")
+                   for line in summary["problems"])
+    job = _wait_for_state(client, "finished")
+    assert job["attempts"] == 3 and job["result"]["chunks_embedded_pass1"] == 7
+    assert job["will_resume"] is False and job["resume_at"] is None and job["gave_up"] is False
+    summary = client.get("/v1/watch/summary").json()
+    assert summary["state"] == "idle" and summary["waiting"] is None
+
+
+def test_a_waiting_run_can_be_cancelled_resumed_now_and_stops_with_the_server(fake_watch, tmp_path):
+    client, mode, db, _ = fake_watch
+    runner = client.app.state.watch_runner
+    runner._backoff = (3600.0,)
+    mode.write_text("held")
+    client.post("/v1/watch/run")
+    first = _wait_for_state(client, "waiting")
+    # Only one run at a time: a dry run waits its turn, Run Now means try again now.
+    assert client.post("/v1/watch/run", json={"dry_run": True}).status_code == 409
+    again = client.post("/v1/watch/run")
+    assert again.status_code == 202 and again.json()["job"]["id"] == first["id"]
+    deadline = time.monotonic() + 60
+    while client.get("/v1/watch/run").json()["job"]["attempts"] < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    _wait_for_state(client, "waiting")
+    cancelled = client.post("/v1/watch/run/cancel").json()["job"]
+    assert cancelled["state"] == "cancelled" and cancelled["resume_at"] is None
+    assert client.post("/v1/watch/run/cancel").status_code == 404
+    assert client.get("/v1/watch/summary").json()["state"] == "idle"
+
+    # A run still waiting when the server stops ends with it.
+    script = tmp_path / "fake_cli.py"
+    app = create_app(idle_timeout=0, db_path=tmp_path / "j.db", watch_command_prefix=[sys.executable, str(script)])
+    with TestClient(app, base_url=BASE) as other:
+        app.state.watch_runner._backoff = (3600.0,)
+        other.post("/v1/watch/run")
+        _wait_for_state(other, "waiting")
+    assert app.state.watch_runner.current().state == "cancelled"
+
+
+def test_a_held_run_gives_up_after_a_day():
+    clock = [0.0]
+    runner = WatchJobRunner(backoff=(0.05,), give_up_after=100.0, clock=lambda: clock[0])
+    job = runner.start([sys.executable, "-c", (
+        "import json; print(json.dumps({'held': True, 'hold_reason': 'thermal=serious,low_power=False,on_battery=False'}))"
+    )], dry_run=False)
+    deadline = time.monotonic() + 60
+    while job.attempts < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    clock[0] = 200.0
+    while job.state != "finished" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert job.state == "finished" and job.gave_up and job.waiting_reason == "the computer is too hot"
+    runner.close()
 
 
 def test_server_stops_its_run_on_shutdown(tmp_path):
