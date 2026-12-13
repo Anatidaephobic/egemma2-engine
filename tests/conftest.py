@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def pytest_configure(config) -> None:
     # Windows puts the system temp folder under %LOCALAPPDATA%, which Watch never
@@ -26,3 +28,13 @@ def pytest_configure(config) -> None:
     # It creates only the last folder itself, so make the ones above it first.
     root.mkdir(parents=True, exist_ok=True)
     config.option.basetemp = str(root / "basetemp")
+
+
+
+@pytest.fixture(autouse=True)
+def _audio_tools_present(monkeypatch):
+    """Watch tests fake the ffmpeg decoders, so they don't need ffmpeg installed (macOS and Windows CI
+    don't have it). Tests of the missing-ffmpeg case patch this back."""
+    from egemma2 import watch_v2
+
+    monkeypatch.setattr(watch_v2, "missing_audio_tools", lambda: [])

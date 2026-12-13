@@ -27,6 +27,14 @@ import numpy as np
 from . import _fsio, _iwork, _watch_cpu, _watch_discovery, _watch_reconcile, chunking_v2, fs_guards, media_v2, ranking_v2
 from ._watch_state import FileStage, QueuedFile, RootScan, WatchState
 from .engine import DEFAULT_MODEL_ID, has_audio_stream
+from .engine_common import (
+    ImageDecodeError,
+    decode_text_bytes,
+    ffmpeg_install_hint,
+    has_video_stream,
+    missing_audio_tools,
+    read_text_file,
+)
 from .macos_helper import MAX_HTML_RENDER_BYTES
 from .macos_helper import HelperClient as MacHelperClient
 from .linux_helper import LinuxHelperClient
@@ -398,6 +406,13 @@ class WatchStats:
     chunks_backfilled_pass2: int = 0
     dirs_embedded: int = 0
     files_quarantined: int = 0
+    # Files set aside in this slice because they couldn't be read (first _MAX_LISTED_SKIPS).
+    quarantined_files: list[str] = field(default_factory=list)
+    # Audio and video files whose sound waits for ffmpeg (and ffprobe) to be installed. They're
+    # left unfinished, not set aside, so the next run after installing picks them up.
+    audio_waiting_files: int = 0
+    missing_audio_tools: list[str] = field(default_factory=list)
+    ffmpeg_install_hint: str = ""
     held: bool = False
     hold_reason: Optional[str] = None
     timed_out_slice: bool = False
@@ -416,11 +431,14 @@ class WatchStats:
     allow_notes: list[tuple[str, str]] = field(default_factory=list)  # (--allow entry, floor reason)
 
 
+_MAX_LISTED_SKIPS = 50
+
+
 def _classify_watch_kind(path: Path) -> Optional[str]:
     ext = path.suffix.lower()
     if ext in _TS_EXTENSIONS:
         return "ts"  # Delay magic bytes until the approved file is dequeued.
-    if ext in IMAGE_EXTENSIONS or ext == ".heic":
+    if ext in IMAGE_EXTENSIONS:
         return "image"
     if ext in AUDIO_EXTENSIONS:
         return "audio"
@@ -518,6 +536,9 @@ def _discovered_file(
             existing = store.get_file(moved_id)
             moved = 1
 
+    if (kind == "video" and existing is not None and existing.kind == "audio"
+            and (existing.mtime, existing.size) == (st.st_mtime, st.st_size)):
+        kind = "audio"  # Sound alone in a video container, found when it was indexed; a change re-checks it.
     sidecars: list[Path] = []
     stamps: list[list[Any]] = []
     if kind == "video":
@@ -735,7 +756,7 @@ def _extract_file_text(path: Path, *, iwork_timeout: float = 10.0) -> str:
         return "\n\n".join(
             f"# {title}\n{body}" for title, body in media_v2.extract_epub_chapters(path) if body
         )
-    return path.read_text(encoding="utf-8", errors="replace")
+    return read_text_file(path)
 
 
 _FileStamp = tuple[str, int, int, int, int]
@@ -771,7 +792,8 @@ def _read_summary(
             if (not stat.S_ISREG(opened.st_mode) or _file_stamp(path, opened) != stamp
                     or fs_guards._stat_is_dataless(opened)):
                 return None
-            return " ".join(file.read(limit).decode("utf-8", errors="replace").split())
+            data = file.read(limit + 1)
+            return " ".join(decode_text_bytes(data[:limit], complete=len(data) <= limit).split())
     except OSError:
         return None  # A disappearing/unreadable optional source does not block the primary.
 
@@ -895,6 +917,14 @@ def run_watch_slice(
     failed: set[Path] = set()
     approved: dict[Path, DiscoveredFile] = {}
     hashes: dict[Path, str] = {}
+    # Sound needs the ffmpeg programs (an injected decoder, as in tests, doesn't). Without them,
+    # audio waits: it is neither set aside nor marked done.
+    audio_missing = [] if audio_decoder is not None else missing_audio_tools()
+    audio_waiting: set[Path] = set()
+    if audio_missing:
+        stats.missing_audio_tools = audio_missing
+        stats.ffmpeg_install_hint = ffmpeg_install_hint()
+
     def _poll_throttle() -> tuple[dict[str, Any], fs_guards.ThrottleDecision]:
         reading = dict(get_telemetry())
         cores = int(reading.get("num_cores") or os.cpu_count() or 8)
@@ -978,6 +1008,13 @@ def run_watch_slice(
         caps_applier(mem_lim, cache_lim)
         stats.mlx_caps_applied.append((phase, mem_lim, cache_lim))
 
+    def _set_aside(path: Path) -> None:
+        """Quarantine this version of a file that can't be read, so the run goes on without it."""
+        quarantine.quarantine_file(path)
+        stats.files_quarantined += 1
+        if len(stats.quarantined_files) < _MAX_LISTED_SKIPS:
+            stats.quarantined_files.append(str(path))
+
     def _extract(path: Path, fn: Callable[..., Any], *args: Any) -> Any:
         """Journal native or decoder work; don't quarantine model or store failures."""
         started = False
@@ -996,8 +1033,7 @@ def run_watch_slice(
             raise
         except Exception as exc:
             if started:
-                quarantine.quarantine_file(path)
-                stats.files_quarantined += 1
+                _set_aside(path)
             raise _ExtractionFailed from exc
         finally:
             if started:
@@ -1134,15 +1170,25 @@ def run_watch_slice(
         start: Optional[float] = None, end: Optional[float] = None,
     ) -> ChunkInput:
         key = _hash_key(f"v2|{bucket}", config.model_id, config.dim, f"{digest}|{prompt}")
+
+        def forward() -> np.ndarray:
+            try:
+                return active_embedder.embed_images(
+                    [tuple(images)] if prompt else images, texts=[prompt] if prompt else None, dim=config.dim,
+                )
+            except ImageDecodeError as exc:
+                # A photo the decoder can't read (corrupt, or a format with no decoder) must not stop
+                # the run: set this version aside like a failed extraction and go on.
+                _set_aside(item.path)
+                raise _ExtractionFailed from exc
+
         return _embed(
             ChunkInput(
                 0, key, bucket, loc_start=start, loc_end=end, sets_scale=sets_scale,
                 preview=(body or ocr or item.path.name)[:200], title=title or item.path.stem,
                 rel_path=item.rel_path, body=body, ocr_text=ocr,
             ),
-            lambda: active_embedder.embed_images(
-                [tuple(images)] if prompt else images, texts=[prompt] if prompt else None, dim=config.dim,
-            ),
+            forward,
             probe="text_probe" if prompt.removesuffix("<|image|>").strip() else None,
             path=item.path,
         )
@@ -1477,6 +1523,23 @@ def run_watch_slice(
             _save(work, chunks)
         return not paused
 
+    def _wait_for_audio(path: Path) -> None:
+        audio_waiting.add(path)
+        stats.audio_waiting_files = len(audio_waiting)
+
+    def _video_opens(item: DiscoveredFile) -> bool:
+        try:
+            return bool(_extract(item.path, media_v2.video_opens))
+        except _ExtractionFailed:
+            failed.add(item.path)  # Set aside like any unreadable file.
+            return True
+
+    def _open_phases(work: _FileProgress) -> tuple[str, ...]:
+        """The phases this run can do; sound waits while ffmpeg is missing."""
+        if audio_missing and "audio" in work.phases:
+            return tuple(p for p in work.phases if p != "audio")
+        return work.phases
+
     def _phases_for(item: DiscoveredFile) -> tuple[str, ...]:
         if item.kind == "pdf":
             return ("text", "vision") if helper is not None else ()
@@ -1696,7 +1759,7 @@ def run_watch_slice(
         def file_work(phase: str) -> list[_FileProgress]:
             return [
                 work for work in pending
-                if phase in work.phases and work.item.path not in failed
+                if phase in _open_phases(work) and work.item.path not in failed
                 and work.cursor.get(phase, 0) >= 0
                 and (not sets_scale or work.cursor.get(phase, 0) < head_limit)
             ]
@@ -1760,7 +1823,10 @@ def run_watch_slice(
                             continue
                     if all(path not in failed and _eligible_now(item, path) for path in gist.image_paths):
                         _activate_phase(phase)
-                        _index_gist(item, gist, key, readme)
+                        try:
+                            _index_gist(item, gist, key, readme)
+                        except ImageDecodeError:
+                            continue  # The unreadable photo is set aside on its own pass; retry the gist later.
                         gists_left -= 1
             finally:
                 phase_deadline = None
@@ -1790,9 +1856,18 @@ def run_watch_slice(
                     state.defer(scan, job.sequence, stage="opening")
                     promoted = True
                     break
+                if item.kind == "video" and item.needs_embed and has_video_stream(item.path) is False:
+                    # Sound saved without pictures (voice memos and recordings often use .mp4).
+                    item = replace(item, kind="audio", sidecars=(), subtitle_stamp=[])
                 items.append(item)
                 approved[item.path] = item
                 approved.update((path, item) for path in item.sidecars)
+                if audio_missing and item.kind == "video" and item.needs_embed and not _video_opens(item):
+                    # Without ffprobe, a video that won't open may be sound alone; it waits for ffmpeg too.
+                    items.pop()
+                    _wait_for_audio(item.path)
+                    jobs.append((scan, job, None))
+                    continue
                 work = None
                 image = item.kind in {"image", "screenshot"}
                 caption = _caption_source(item) if image else None
@@ -1808,6 +1883,8 @@ def run_watch_slice(
                         hashes[item.path] = existing.sha256
                     work = _FileProgress(item, phases, cursor, not cursor, caption, replace_caption)
                     pending.append(work)
+                    if audio_missing and "audio" in phases and cursor.get("audio", 0) != -1:
+                        _wait_for_audio(item.path)
                 jobs.append((scan, job, work))
             if promoted:
                 break
@@ -1816,9 +1893,12 @@ def run_watch_slice(
                 return True  # Known new openings outrank every prepared tail.
             _run_batch(items, pending, int(stage == "opening"))
             for scan, job, work in jobs:
-                if work is None or work.item.path in failed or all(work.cursor.get(p) == -1 for p in work.phases):
+                if work is None or work.item.path in failed or all(
+                    work.cursor.get(p) == -1 for p in _open_phases(work)
+                ):
                     state.finish(scan, job.sequence)
-                elif all(work.cursor.get(p, 0) == -1 or work.cursor.get(p, 0) >= head_limit for p in work.phases):
+                elif all(work.cursor.get(p, 0) == -1 or work.cursor.get(p, 0) >= head_limit
+                         for p in _open_phases(work)):
                     state.defer(scan, job.sequence, stage="tail")
                 else:
                     state.defer(scan, job.sequence)

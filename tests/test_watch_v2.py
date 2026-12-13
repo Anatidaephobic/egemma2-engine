@@ -23,7 +23,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from egemma2 import _fsio, _iwork, _watch_cpu, chunking_v2, fs_guards, media_v2, watch_v2, windows_platform
+from egemma2 import _fsio, _iwork, _watch_cpu, chunking_v2, fs_guards, media_v2, watch_settings, watch_v2, windows_platform
 from egemma2.macos_helper import PdfPageInfo, SystemTelemetry
 from egemma2.cli import build_parser, main
 from egemma2.server import create_app
@@ -613,7 +613,8 @@ def test_watch_gist_uses_readme_head_and_tracks_edits(tmp_path):
     embedder = _FakePhaseEmbedder()
     _run(config, embedder)
     gist_path = root / ".folder_gist"
-    prompt = "vault A folder introduction with useful words and a bad byte \ufffd. <|image|>"
+    # A lone non-UTF-8 byte reads as Windows-1252, the usual encoding of such older files.
+    prompt = "vault A folder introduction with useful words and a bad byte \u00ff. <|image|>"
     assert embedder.image_prompts == [None, [prompt]]
     assert embedder.image_calls[-1] == [(image,)]
     with StoreV2(config.db_path) as store:
@@ -2192,3 +2193,135 @@ def test_watch_include_system_indexes_bundles_and_opt_out_stops_new_work(tmp_pat
     (root / "Tool.app" / "Contents" / "new.md").write_text("A newly installed help page about scanner setup.")
     _run(dataclasses.replace(config, include_system=False))
     assert root / "Tool.app" / "Contents" / "new.md" not in paths()
+
+
+class _DecodingEmbedder(_FakePhaseEmbedder):
+    """Decodes each image file like the real engines do, so unreadable photos fail the same way."""
+
+    def embed_images(self, images, *, texts=None, dim: int = 256, max_soft_tokens=None) -> np.ndarray:
+        from egemma2.engine_common import load_image_input
+
+        for image in images:
+            for candidate in image if isinstance(image, (tuple, list)) else (image,):
+                load_image_input(candidate)
+        return super().embed_images(images, texts=texts, dim=dim, max_soft_tokens=max_soft_tokens)
+
+
+def test_watch_sets_aside_an_unreadable_photo_and_indexes_the_rest(tmp_path):
+    from _heic_sample import HEIC_BYTES
+    from PIL import Image
+
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    # Sorted ahead of the good files, like the Mac test folder where the run stopped after 4 files.
+    broken = root / "a-broken.heic"
+    broken.write_bytes(b"not a real HEIC photo")
+    (root / "b-photo.heic").write_bytes(HEIC_BYTES)
+    Image.new("RGB", (40, 30), (10, 200, 10)).save(root / "c-photo.jpg")
+    (root / "d-notes.md").write_text("Notes about the fox photos with enough words for a vector.")
+
+    stats = _run(config, _DecodingEmbedder())
+    assert stats.files_quarantined == 1
+    assert stats.quarantined_files == [str(broken)]
+    assert fs_guards.ExtractionQuarantine(config.state_dir).is_quarantined(broken)
+    with StoreV2(config.db_path) as store:
+        for name in ("b-photo.heic", "c-photo.jpg", "d-notes.md"):
+            record = store.get_file(root / name)
+            assert record is not None, name
+            assert store.get_neighbor_chunks(root / name, 0), name
+        assert store.get_file(broken) is None or not store.get_neighbor_chunks(broken, 0)
+
+    # The next run doesn't trip over it again, and the set-aside photo is retried once it changes.
+    again = _run(config, _DecodingEmbedder())
+    assert again.files_quarantined == 0 and not again.held
+    broken.write_bytes(HEIC_BYTES)
+    os.utime(broken, ns=(time.time_ns(), time.time_ns() + 5_000_000_000))
+    fixed = _run(config, _DecodingEmbedder())
+    assert fixed.files_quarantined == 0
+    with StoreV2(config.db_path) as store:
+        assert store.get_neighbor_chunks(broken, 0)
+
+
+def test_set_aside_files_show_in_the_run_report(tmp_path):
+    from egemma2 import watch_settings
+
+    report = {"state": "finished", "stats": {"files_quarantined": 4, "quarantined_files": [
+        "/p/a.heic", "/p/b.heic", "/p/c.jpg", "/p/d.png"]}}
+    (problem,) = watch_settings.report_problems(report)
+    assert problem.startswith("4 files couldn't be read and were set aside: a.heic, b.heic, c.jpg, …")
+    single = {"state": "finished", "stats": {"files_quarantined": 1, "quarantined_files": ["/p/a.heic"]}}
+    assert watch_settings.report_problems(single)[0].startswith("1 file couldn't be read and was set aside: a.heic.")
+
+
+def _fake_media(monkeypatch, decoded):
+    monkeypatch.setattr(media_v2, "sample_video_frames", lambda p: [
+        media_v2.VideoShotSegment(np.zeros((8, 8), dtype=np.uint8), 0.0, 3.0, 0),
+    ])
+
+    def decode(path, *, start_sample=0):
+        decoded.append(path.name)
+        yield np.full(3 * 16000, 0.2, dtype=np.float32)
+
+    monkeypatch.setattr(media_v2, "decode_audio_pcm16k", decode)
+    monkeypatch.setattr(watch_v2, "has_audio_stream", lambda p: True)
+
+
+def test_sound_waits_for_ffmpeg_instead_of_being_set_aside(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    for name in ("memo.m4a", "trip.mp4", "voice.mp4"):
+        (root / name).write_bytes(f"synthetic {name}".encode())
+    decoded: list[str] = []
+    _fake_media(monkeypatch, decoded)
+    # No ffmpeg or ffprobe: OpenCV still reads the video's pictures, but can't open voice.mp4 (sound only).
+    monkeypatch.setattr(watch_v2, "missing_audio_tools", lambda: ["ffmpeg", "ffprobe"])
+    monkeypatch.setattr(watch_v2, "has_video_stream", lambda p: None)
+    monkeypatch.setattr(media_v2, "video_opens", lambda p: Path(p).name == "trip.mp4")
+
+    for _ in range(2):  # A second run without ffmpeg changes nothing.
+        stats = _run(config)
+        assert stats.files_quarantined == 0 and not decoded
+        assert stats.audio_waiting_files == 3 and stats.missing_audio_tools == ["ffmpeg", "ffprobe"]
+        with StoreV2(config.db_path) as store:
+            trip = store.get_file(root / "trip.mp4")
+            assert trip.kind == "video" and trip.backfill_complete == 0
+            assert [c.centering_bucket for c in store.get_neighbor_chunks(root / "trip.mp4", 0)] == ["video"]
+            assert store.get_file(root / "memo.m4a") is None and store.get_file(root / "voice.mp4") is None
+    assert not fs_guards.ExtractionQuarantine(config.state_dir).is_quarantined(root / "voice.mp4")
+    problems = watch_settings.report_problems({"stats": dataclasses.asdict(stats)})
+    assert any(p.startswith("The sound in 3 audio or video files is waiting for ffmpeg") for p in problems)
+
+    # Once ffmpeg is installed, the next run picks the sound up.
+    monkeypatch.setattr(watch_v2, "missing_audio_tools", lambda: [])
+    monkeypatch.setattr(watch_v2, "has_video_stream", lambda p: Path(p).name != "voice.mp4")
+    stats = _run(config)
+    assert stats.files_quarantined == 0 and stats.audio_waiting_files == 0
+    assert sorted(decoded) == ["memo.m4a", "trip.mp4", "voice.mp4"]
+    with StoreV2(config.db_path) as store:
+        for name, kind, buckets in (
+            ("memo.m4a", "audio", ["audio"]), ("trip.mp4", "video", ["audio", "video"]),
+            ("voice.mp4", "audio", ["audio"]),
+        ):
+            record = store.get_file(root / name)
+            assert (record.kind, record.backfill_complete) == (kind, 1), name
+            assert sorted(c.centering_bucket for c in store.get_neighbor_chunks(root / name, 0)) == buckets
+    assert not watch_settings.report_problems({"stats": dataclasses.asdict(stats)})
+
+
+def test_sound_only_mp4_is_indexed_as_audio(tmp_path, monkeypatch):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    (root / "interview.mp4").write_bytes(b"synthetic sound-only mp4")
+    decoded: list[str] = []
+    _fake_media(monkeypatch, decoded)
+    monkeypatch.setattr(media_v2, "sample_video_frames", lambda p: pytest.fail("no pictures to sample"))
+    monkeypatch.setattr(watch_v2, "has_video_stream", lambda p: False)
+    stats = _run(config)
+    assert stats.files_quarantined == 0 and decoded == ["interview.mp4"]
+    with StoreV2(config.db_path) as store:
+        record = store.get_file(root / "interview.mp4")
+        assert (record.kind, record.backfill_complete) == ("audio", 1)
+    # It stays audio on later runs without being indexed again.
+    monkeypatch.setattr(watch_v2, "has_video_stream", lambda p: pytest.fail("checked again"))
+    assert _run(config).chunks_embedded_pass1 == 0
+    assert decoded == ["interview.mp4"]

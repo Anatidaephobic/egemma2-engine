@@ -9,10 +9,11 @@ import platform
 import shutil
 import subprocess
 import sys
+import warnings
 from dataclasses import dataclass, field
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 import numpy as np
 from PIL import Image
@@ -234,28 +235,174 @@ def _decode_data_uri(uri: str) -> bytes:
     return base64.b64decode(b64)
 
 
+# Text files are read up to this many bytes. Past that (multi-gigabyte logs, data dumps) only the start is
+# indexed, so one huge file can't take the whole run or its memory.
+MAX_TEXT_READ_BYTES = 8 * 1024 * 1024
+
+
+def _utf16_byte_order(sample: bytes) -> Optional[str]:
+    """Spot BOM-less UTF-16 (common for Windows exports): one zero byte in nearly every pair."""
+    pairs = len(sample) // 2
+    if pairs < 8:
+        return None
+    even_zeros, odd_zeros = sample[0:pairs * 2:2].count(0), sample[1:pairs * 2:2].count(0)
+    if odd_zeros >= 0.6 * pairs and even_zeros <= 0.05 * pairs:
+        return "utf-16-le"
+    if even_zeros >= 0.6 * pairs and odd_zeros <= 0.05 * pairs:
+        return "utf-16-be"
+    return None
+
+
+def decode_text_bytes(data: bytes, *, complete: bool = True) -> str:
+    """Decode a text file's bytes, whatever common encoding it was saved in.
+
+    UTF-8 (with or without BOM) first, then UTF-16 (BOM or the zero-byte pattern), and otherwise
+    Windows-1252, the usual encoding of older Western-European files (a superset of Latin-1 for text).
+    A file that is UTF-8 apart from a few bad bytes stays UTF-8. ``complete=False`` means the data was
+    cut at a read limit, so a character split at the end is dropped rather than shown as junk.
+    """
+    import codecs
+
+    def decode(encoding: str, payload: bytes) -> str:
+        return codecs.getincrementaldecoder(encoding)("replace").decode(payload, final=complete)
+
+    if data.startswith(codecs.BOM_UTF8):
+        return decode("utf-8", data[len(codecs.BOM_UTF8):])
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return decode("utf-16-le", data[2:])
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return decode("utf-16-be", data[2:])
+    utf16 = _utf16_byte_order(data[:4096])
+    if utf16:
+        return decode(utf16, data)
+    text = decode("utf-8", data)
+    bad = text.count("\ufffd")
+    if not bad:
+        return text
+    good = sum(1 for ch in text if ord(ch) > 127 and ch != "\ufffd")
+    if good > bad:
+        return text  # Real UTF-8 with a few damaged bytes.
+    return decode("cp1252", data)
+
+
+def read_text_file(path: Union[str, Path], *, limit: Optional[int] = None) -> str:
+    """Read a text file in its own encoding, at most ``limit`` bytes of it (see ``decode_text_bytes``).
+
+    Windows and old Mac line endings become ``\\n``, as with ``Path.read_text``.
+    """
+    if limit is None:
+        limit = MAX_TEXT_READ_BYTES
+    with open(path, "rb") as fh:
+        data = fh.read(limit + 1)
+    complete = len(data) <= limit
+    text = decode_text_bytes(data[:limit], complete=complete)
+    return text.replace("\r\n", "\n").replace("\r", "\n")  # Universal newlines, as text-mode reads did.
+
+
+class ImageDecodeError(ValueError):
+    """An image file that can't be decoded: unknown format, corrupt, truncated, or too large."""
+
+
+_heif_registered: Optional[bool] = None
+
+# Photos bigger than this are decoded at a reduced size: the model looks at far fewer pixels anyway, and a
+# full-size 100+ megapixel decode costs hundreds of megabytes. JPEGs shrink while decoding, so they stay cheap.
+LARGE_IMAGE_PIXELS = 40_000_000
+LARGE_IMAGE_MAX_SIDE = 4096
+# Beyond this an image is treated as a decompression bomb and refused (Pillow's own default refuses ~179 MP,
+# which turns down real panoramas and scans).
+MAX_DECODE_PIXELS = 400_000_000
+
+# EXIF orientation value -> the transpose that shows the photo upright (same table as ImageOps.exif_transpose).
+_EXIF_ORIENTATION = 0x0112
+_ORIENTATION_TRANSPOSE = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
+def register_heif() -> bool:
+    """Prepare Pillow for real-world photos: HEIC/HEIF (decode only) and large panoramas.
+
+    Safe to call often; True when HEIC support is available.
+    """
+    global _heif_registered
+    if _heif_registered is None:
+        # Pillow warns at MAX_IMAGE_PIXELS and refuses at twice that.
+        if Image.MAX_IMAGE_PIXELS is not None and Image.MAX_IMAGE_PIXELS < MAX_DECODE_PIXELS // 2:
+            Image.MAX_IMAGE_PIXELS = MAX_DECODE_PIXELS // 2
+        try:
+            import pi_heif
+
+            pi_heif.register_heif_opener()
+            _heif_registered = True
+        except Exception:  # Missing wheel or broken native library: HEIC just stays unreadable.
+            _heif_registered = False
+    return _heif_registered
+
+
+def exif_orientation(image: Image.Image) -> int:
+    """The photo's EXIF orientation (1 = upright), or 1 when it has none or it can't be read."""
+    try:
+        value = int(image.getexif().get(_EXIF_ORIENTATION, 1))
+    except Exception:
+        return 1
+    return value if value in _ORIENTATION_TRANSPOSE else 1
+
+
+def _decode_rgb(fp: Any, label: str) -> Image.Image:
+    register_heif()
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)  # Size is handled below.
+            im = Image.open(fp)
+        with im:
+            orientation = exif_orientation(im)
+            large = im.width * im.height > LARGE_IMAGE_PIXELS
+            if large:
+                # JPEG decodes straight to 1/2..1/8 size; other formats ignore this and are shrunk below.
+                im.draft("RGB", (LARGE_IMAGE_MAX_SIDE, LARGE_IMAGE_MAX_SIDE))
+            rgb = im.convert("RGB")
+        if large:
+            rgb.thumbnail((LARGE_IMAGE_MAX_SIDE, LARGE_IMAGE_MAX_SIDE), Image.Resampling.LANCZOS)
+        if orientation != 1:
+            rgb = rgb.transpose(_ORIENTATION_TRANSPOSE[orientation])
+        return rgb
+    except (FileNotFoundError, PermissionError, IsADirectoryError):
+        raise  # Not a decoding problem; the caller reports a missing or unreadable path itself.
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, MemoryError) as exc:
+        # OSError covers UnidentifiedImageError and truncated data.
+        raise ImageDecodeError(f"Can't read image {label}: {exc}") from exc
+
+
 def load_image_input(source: Union[str, Path, Image.Image, bytes]) -> Image.Image:
-    """Load an image from PIL.Image, local path, data URI, raw bytes, or HTTP URL."""
+    """Load an image from PIL.Image, local path, data URI, raw bytes, or HTTP URL.
+
+    Raises ``ImageDecodeError`` when the data isn't an image Pillow (with HEIC support) can decode.
+    """
     if isinstance(source, Image.Image):
         return source.convert("RGB")
     if isinstance(source, bytes):
-        with Image.open(io.BytesIO(source)) as im:
-            return im.convert("RGB")
+        return _decode_rgb(io.BytesIO(source), "from bytes")
     if isinstance(source, Path):
-        with Image.open(source.expanduser()) as im:
-            return im.convert("RGB")
+        path = source.expanduser()
+        return _decode_rgb(path, path.name)
     s = str(source).strip()
     if s.startswith("data:"):
-        with Image.open(io.BytesIO(_decode_data_uri(s))) as im:
-            return im.convert("RGB")
+        return _decode_rgb(io.BytesIO(_decode_data_uri(s)), "from data URI")
     if s.startswith(("http://", "https://")):
         import urllib.request
 
         with urllib.request.urlopen(s, timeout=30) as resp:
-            with Image.open(io.BytesIO(resp.read())) as im:
-                return im.convert("RGB")
-    with Image.open(Path(s).expanduser()) as im:
-        return im.convert("RGB")
+            data = resp.read()
+        return _decode_rgb(io.BytesIO(data), s)
+    path = Path(s).expanduser()
+    return _decode_rgb(path, path.name)
 
 
 def _decode_audio_ffmpeg(
@@ -350,6 +497,39 @@ def has_audio_stream(video_path: Union[str, Path]) -> bool:
     )
     return proc.returncode == 0 and "audio" in proc.stdout
 
+
+
+def has_video_stream(path: Union[str, Path]) -> Optional[bool]:
+    """Whether a media file has a picture track according to ffprobe; None when ffprobe isn't installed.
+
+    Phones and voice recorders often save sound alone in .mp4/.m4a-style containers.
+    """
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return None
+    proc = subprocess.run(
+        [
+            ffprobe, "-v", "error", "-select_streams", "v",
+            "-show_entries", "stream=codec_type:stream_disposition=attached_pic", "-of", "csv=p=0",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None  # Unreadable or unknown: let the normal decoders decide.
+    # Cover art in music files shows up as a one-picture "video" stream; it isn't a video.
+    return any(line.startswith("video") and not line.endswith(",1") for line in proc.stdout.splitlines())
+
+
+def missing_audio_tools() -> list[str]:
+    """The ffmpeg programs that indexing sound needs but that aren't installed (empty when ready)."""
+    return [name for name in ("ffmpeg", "ffprobe") if not shutil.which(name)]
+
+
+def ffmpeg_install_hint() -> str:
+    return _FFMPEG_INSTALL_HINT
 
 @dataclass
 class MultimodalItem:

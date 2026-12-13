@@ -6,10 +6,12 @@ import asyncio
 import base64
 import time
 from contextlib import asynccontextmanager
-from typing import Any, Literal, Optional, Union
+from pathlib import Path
+from typing import Any, Literal, Optional, Sequence, Union
 
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .engine import (
@@ -20,7 +22,15 @@ from .engine import (
     ModalityMode,
     MultimodalItem,
 )
+from .store_v2 import DEFAULT_DB_V2_PATH
 from .watch_v2 import InteractiveGPUGate, default_interactive_lock_path
+
+DEFAULT_WATCH_STATE_DIR = Path.home() / ".local" / "share" / "egemma2" / "watch_state"
+# Host names a local client uses. Anything else is refused, so a web page can't reach the
+# server through a DNS name it points at 127.0.0.1 (DNS rebinding).
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+# Bumped when a route or response shape changes, so clients can check what they talk to.
+API_VERSION = "1"
 
 
 class OpenAIEmbeddingRequest(BaseModel):
@@ -125,6 +135,13 @@ def _parse_openai_item(raw: Any, default_task: Optional[str], title: Optional[st
     raise ValueError(f"Unsupported embedding input type: {type(raw).__name__}")
 
 
+def _host_name(host_header: str) -> str:
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host[1:host.find("]")] if "]" in host else host
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
 def create_app(
     *,
     model_id: Optional[str] = None,
@@ -133,8 +150,23 @@ def create_app(
     idle_timeout: int = 300,
     auto_upgrade: bool = True,
     gpu_gate: Optional[InteractiveGPUGate] = None,
+    db_path: Optional[Path] = None,
+    watch_state_dir: Optional[Path] = None,
+    watch_config_path: Optional[Path] = None,
+    allowed_hosts: Optional[Sequence[str]] = LOOPBACK_HOSTS,
+    allowed_origins: Sequence[str] = (),
+    watch_command_prefix: Optional[list[str]] = None,
+    helper_factory: Optional[Any] = None,
 ) -> FastAPI:
-    """Create the FastAPI app for local EmbeddingGemma 2 inference."""
+    """Create the FastAPI app for local EmbeddingGemma 2 inference, search and Watch.
+
+    `allowed_hosts` lists the Host names accepted (None accepts any, for a server bound to a
+    network address on purpose). Requests that carry an `Origin` header, which browsers add
+    and local clients like Raycast don't, are refused unless the origin is in `allowed_origins`.
+    """
+    from . import watch_settings
+    from .server_library import build_library_router
+    from .server_watch import WatchJobRunner, build_watch_router
     engine = EmbeddingEngine(
         model_id=model_id or DEFAULT_MODEL_ID,
         mode=mode if preload else None,
@@ -167,6 +199,9 @@ def create_app(
             stop_event.set()
             if watcher_task is not None:
                 watcher_task.cancel()
+            # A Watch run started here stops with the server; its progress so far stays saved.
+            # Called directly: the server is shutting down, so a short wait here blocks nothing.
+            watch_runner.close()
             engine.unload()
 
     app = FastAPI(
@@ -177,12 +212,69 @@ def create_app(
     )
     app.state.engine = engine
     app.state.gpu_gate = gate
+    app.state.db_path = Path(db_path or DEFAULT_DB_V2_PATH).expanduser().resolve()
+    app.state.watch_state_dir = Path(watch_state_dir or DEFAULT_WATCH_STATE_DIR).expanduser().resolve()
+    app.state.watch_config_path = Path(
+        watch_config_path or watch_settings.default_watch_config_path()
+    ).expanduser().absolute()
+    watch_runner = WatchJobRunner()
+    app.state.watch_runner = watch_runner
+    hosts = None if allowed_hosts is None else frozenset(h.strip("[]").lower() for h in allowed_hosts)
+    origins = frozenset(o.rstrip("/").lower() for o in allowed_origins)
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next: Any) -> Any:
+        if hosts is not None and _host_name(request.headers.get("host", "")) not in hosts:
+            return JSONResponse(status_code=403, content={"detail": "Unknown Host header for a local server."})
+        origin = request.headers.get("origin")
+        if origin is not None and origin.rstrip("/").lower() not in origins:
+            return JSONResponse(status_code=403, content={"detail": "Requests from web pages are not accepted."})
+        return await call_next(request)
+
+    def embed_query(
+        text: Optional[str], *, image: Optional[str] = None, audio: Optional[str] = None,
+        video: Optional[str] = None, model_id: Optional[str], dim: Optional[int],
+    ) -> np.ndarray:
+        """Embed a search query with this server's engine, matching the index's model and dim."""
+        from .engine import resolve_model_id
+
+        if model_id and resolve_model_id(model_id) != resolve_model_id(engine.model_id):
+            raise HTTPException(
+                status_code=409,
+                detail=f"The index was built with {model_id}, but this server runs {engine.model_id}. "
+                f"Start it with `egemma2 serve --model {model_id}`.",
+            )
+        with gate.interactive():
+            if not (image or audio or video):
+                return engine.embed_texts([text or ""], task="SearchQuery", dim=dim)[0]
+            item = MultimodalItem(
+                text=text, images=[image] if image else [], audio=[audio] if audio else [],
+                videos=[video] if video else [], task="SearchQuery" if text else None,
+            )
+            return engine.embed_items([item], dim=dim)[0]
+
+    app.include_router(build_library_router(
+        db_path=lambda: app.state.db_path,
+        embed_query=embed_query,
+        **({"helper_factory": helper_factory} if helper_factory is not None else {}),
+    ))
+    app.include_router(build_watch_router(
+        db_path=lambda: app.state.db_path,
+        state_dir=lambda: app.state.watch_state_dir,
+        config_path=lambda: app.state.watch_config_path,
+        runner=watch_runner,
+        command_prefix=watch_command_prefix,
+        # Free this server's weights first: the Watch child loads its own copy.
+        before_run=lambda: engine.unload(keep_tokenizer=True),
+    ))
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
         stats = engine.memory_stats()
         stats["status"] = "ok"
         stats["idle_timeout_seconds"] = idle_timeout
+        stats["api_version"] = API_VERSION
+        stats["db_path"] = str(app.state.db_path)
         return stats
 
     @app.get("/v1/models")

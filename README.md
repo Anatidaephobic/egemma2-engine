@@ -146,6 +146,8 @@ The client can call `search(query, modalities, scope, top_k, group_by_file)` and
 egemma2 serve --port 8174 --idle-timeout 300
 ```
 
+The server also offers search, find-similar, folder notes, thumbnails and Watch status/run routes over the v0.2 index for local clients such as a Raycast extension; see [`docs/SERVER_API.md`](docs/SERVER_API.md). It answers only on loopback with a local `Host` header and refuses browser requests that carry an `Origin`.
+
 An idle timeout or `POST /v1/unload` releases the MLX model weights and clears the MLX cache. The tokenizer and any loaded processor stay in host memory for reuse until server shutdown, so idle memory after inference can be higher than at a cold start.
 
 OpenAI-compatible `/v1/embeddings` call:

@@ -110,6 +110,17 @@ def deduplicate_video_frames(
     return shots
 
 
+def video_opens(video_path: PathLike) -> bool:
+    """Whether OpenCV can open the file and read a first picture (no ffmpeg programs needed)."""
+    import cv2
+
+    capture = cv2.VideoCapture(str(_local_file(video_path).absolute()))
+    try:
+        return bool(capture.isOpened() and capture.read()[0])
+    finally:
+        capture.release()
+
+
 def sample_video_frames(
     video_path: PathLike, *, interval_sec: float = 1.0, max_frames: int = 32,
     max_hamming: int = 4,

@@ -1,0 +1,565 @@
+"""Weight-free tests for the HTTP search, folder-note, thumbnail and Watch endpoints."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from egemma2 import watch_settings
+from egemma2.cli import main
+from egemma2.server import create_app
+from egemma2.store_v2 import ChunkInput, StoreV2
+from egemma2.watch_v2 import WatchStats
+
+BASE = "http://127.0.0.1:8174"
+DIM = 32
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch, tmp_path):
+    monkeypatch.setenv("EGEMMA2_INTERACTIVE_LOCK", str(tmp_path / "interactive.lock"))
+    monkeypatch.setenv("EGEMMA2_WATCH_CONFIG", str(tmp_path / "watch_config.json"))
+
+
+def _basis(idx: int = 0) -> np.ndarray:
+    v = np.zeros((DIM,), dtype=np.float32)
+    v[idx] = 1.0
+    return v
+
+
+def _near(base: np.ndarray, cos: float, seed: int) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(size=base.shape)
+    noise -= np.dot(noise, base) * base
+    noise /= np.linalg.norm(noise)
+    vec = cos * base + np.sqrt(1.0 - cos * cos) * noise
+    return (vec / np.linalg.norm(vec)).astype(np.float32)
+
+
+def _png(path: Path, color=(200, 30, 30), size=(64, 48)) -> Path:
+    from PIL import Image
+
+    Image.new("RGB", size, color).save(path, format="PNG")
+    return path
+
+
+def _add_file(store, dir_id, path, kind, scope, chunks, ino):
+    fid = store.upsert_file(dir_id=dir_id, path=str(path), dev=1, ino=ino, mtime=1.0, size=10, kind=kind, scope=scope)
+    store.replace_file_chunks(fid, chunks)
+
+
+def _seed(db_path: Path, root: Path, model_id: str) -> dict[str, Path]:
+    """A small index: background notes, a design doc, a photo, a PDF page and a video frame."""
+    q = _basis(0)
+    root.mkdir(parents=True, exist_ok=True)
+    photo = _png(root / "photo.png")
+    paths = {"photo": photo, "design": root / "design.md", "pdf": root / "scan.pdf", "video": root / "clip.mp4",
+             "code": root / "app.py"}
+    paths["design"].write_text("design notes")
+    paths["pdf"].write_bytes(b"%PDF-1.4 placeholder")
+    paths["video"].write_bytes(b"not really a video")
+    paths["code"].write_text("print('hi')")
+    with StoreV2(db_path) as store:
+        store.ensure_compatible(model_id, DIM)
+        store.set_context(root, "Test library")
+        d = store.upsert_directory(str(root), "root", scope="personal")
+        for i in range(24):
+            key = f"bg_{i}"
+            store.upsert_vector(key, _near(q, 0.5 + 0.002 * (i - 12), 100 + i), dtype="float16")
+            _add_file(store, d, root / f"bg_{i}.md", "doc", "personal",
+                      [ChunkInput(0, key, "text", body=f"filler {i}", preview=f"filler {i}")], 1000 + i)
+        store.upsert_vector("design_0", _near(q, 0.90, 1), dtype="float16")
+        store.upsert_vector("design_1", _near(q, 0.60, 2), dtype="float16")
+        _add_file(store, d, paths["design"], "doc", "personal", [
+            ChunkInput(0, "design_0", "text", body="Calibration of hybrid ranking", preview="calibration"),
+            ChunkInput(1, "design_1", "text", body="Second section", preview="second"),
+        ], 2001)
+        store.upsert_vector("photo_0", _near(q, 0.85, 3), dtype="float16")
+        _add_file(store, d, photo, "image", "personal",
+                  [ChunkInput(0, "photo_0", "image", preview="photo.png")], 2002)
+        store.upsert_vector("pdf_3", _near(q, 0.84, 4), dtype="float16")
+        _add_file(store, d, paths["pdf"], "pdf", "personal",
+                  [ChunkInput(0, "pdf_3", "composite_vision", loc_start=3.0, loc_end=3.0, preview="page 3")], 2003)
+        store.upsert_vector("video_0", _near(q, 0.83, 5), dtype="float16")
+        _add_file(store, d, paths["video"], "video", "personal",
+                  [ChunkInput(0, "video_0", "video", loc_start=2.0, loc_end=3.0, preview="clip.mp4 [2s]")], 2004)
+        store.upsert_vector("code_0", _near(q, 0.88, 6), dtype="float16")
+        _add_file(store, d, paths["code"], "code", "code",
+                  [ChunkInput(0, "code_0", "text", body="print calibration", preview="print")], 2005)
+    return paths
+
+
+class _FakeHelper:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+    def render_pdf_page(self, path, page, out_dir, *, max_edge=2048):
+        self.calls.append((Path(path).name, page))
+        return _png(Path(out_dir) / "page.png", color=(10, 10, 200))
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    calls: list = []
+    db = tmp_path / "index_v2.db"
+    app = create_app(
+        idle_timeout=0, db_path=db, watch_state_dir=tmp_path / "state",
+        helper_factory=lambda: _FakeHelper(calls),
+    )
+    paths = _seed(db, tmp_path / "library", app.state.engine.model_id)
+    queries: list = []
+
+    def fake_embed_texts(texts, *, task=None, dim=None, **_kw):
+        queries.append((list(texts), task, dim))
+        return np.stack([_basis(0)[:dim] for _ in texts])
+
+    monkeypatch.setattr(app.state.engine, "embed_texts", fake_embed_texts)
+    with TestClient(app, base_url=BASE) as client:
+        yield client, app, paths, queries, calls
+
+
+def test_only_local_clients_are_served(tmp_path):
+    app = create_app(idle_timeout=0, db_path=tmp_path / "none.db")
+    with TestClient(app, base_url=BASE) as client:
+        assert client.get("/health").json()["api_version"] == "1"
+        assert client.get("/health", headers={"host": "localhost:8174"}).status_code == 200
+        assert client.get("/health", headers={"host": "[::1]:8174"}).status_code == 200
+        assert client.get("/health", headers={"host": "rebind.example:8174"}).status_code == 403
+        assert client.get("/health", headers={"origin": "https://example.com"}).status_code == 403
+        # A browser can't send JSON as a "simple" cross-site request; text/plain is refused.
+        r = client.post("/v1/search", content='{"query": "x"}', headers={"content-type": "text/plain"})
+        assert r.status_code == 422
+    opened = create_app(idle_timeout=0, db_path=tmp_path / "none.db", allowed_hosts=None,
+                        allowed_origins=["http://localhost:3000"])
+    with TestClient(opened) as client:
+        assert client.get("/health").status_code == 200
+        assert client.get("/health", headers={"origin": "http://localhost:3000"}).status_code == 200
+
+
+def test_search_returns_ranked_hits_with_notes_and_thumbnails(api):
+    client, app, paths, queries, _ = api
+    r = client.post("/v1/search", json={"query": "calibration", "top_k": 5, "min_z": 0})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert queries[-1] == (["calibration"], "SearchQuery", DIM)
+    assert body["dim"] == DIM and body["count"] == len(body["hits"]) >= 3
+    top = body["hits"][0]
+    assert top["file_path"] == str(paths["design"]) and top["rank"] == 1
+    assert top["file_name"] == "design.md" and top["folder"] == str(paths["design"].parent)
+    assert top["exists"] is True and top["chunk_index"] == 0
+    assert top["contexts"][0]["description"] == "Test library"
+    assert top["thumbnail"] is None and top["thumbnail_url"] is None
+    # The code-scope file stays out of a personal search.
+    assert str(paths["code"]) not in {h["file_path"] for h in body["hits"]}
+    everything = client.post("/v1/search", json={"query": "calibration", "scope": "all", "top_k": 50, "min_z": 0}).json()
+    assert str(paths["code"]) in {h["file_path"] for h in everything["hits"]}
+
+
+def test_search_images_keeps_only_hits_with_a_picture(api):
+    client, _app, paths, _q, _ = api
+    body = client.post("/v1/search", json={"query": "a red photo", "with_thumbnail_only": True, "top_k": 10, "min_z": 0}).json()
+    kinds = {h["file_path"]: h["thumbnail"] for h in body["hits"]}
+    assert kinds == {str(paths["photo"]): "image", str(paths["pdf"]): "pdf_page", str(paths["video"]): "video_frame"}
+    assert all(h["thumbnail_url"].startswith("/v1/thumbnail?path=") for h in body["hits"])
+    only_pdf = client.post("/v1/search", json={"query": "scan", "formats": ["pdf"], "min_z": 0}).json()
+    assert [h["file_path"] for h in only_pdf["hits"]] == [str(paths["pdf"])]
+    assert only_pdf["hits"][0]["contexts"]
+
+
+def test_search_errors(api, tmp_path):
+    client, app, _paths, _q, _ = api
+    assert client.post("/v1/search", json={}).status_code == 400
+    assert client.post("/v1/search", json={"query": "x", "top_k": 101}).status_code == 422
+    app.state.db_path = tmp_path / "missing.db"
+    r = client.post("/v1/search", json={"query": "x"})
+    assert r.status_code == 404 and "No index" in r.json()["detail"]
+
+
+def test_search_refuses_an_index_built_with_another_model(tmp_path, monkeypatch):
+    db = tmp_path / "other.db"
+    app = create_app(idle_timeout=0, db_path=db)
+    _seed(db, tmp_path / "lib", "someone/another-model")
+    with TestClient(app, base_url=BASE) as client:
+        r = client.post("/v1/search", json={"query": "calibration"})
+    assert r.status_code == 409 and "another-model" in r.json()["detail"]
+
+
+def test_find_similar_uses_the_stored_vector(api):
+    client, _app, paths, queries, _ = api
+    asked = len(queries)
+    r = client.post("/v1/search/similar", json={"path": str(paths["photo"]), "chunk_index": 0, "top_k": 3})
+    assert r.status_code == 200, r.text
+    hits = r.json()["hits"]
+    assert len(queries) == asked  # no model call
+    assert hits and str(paths["photo"]) not in {h["file_path"] for h in hits}
+    assert hits[0]["contexts"]
+    same = client.post("/v1/search/similar", json={
+        "path": str(paths["photo"]), "chunk_index": 0, "top_k": 3, "include_same_file": True}).json()
+    assert same["hits"][0]["file_path"] == str(paths["photo"])
+    missing = client.post("/v1/search/similar", json={"path": str(paths["photo"]), "chunk_index": 9})
+    assert missing.status_code == 404
+
+
+def test_context_and_folder_notes(api, tmp_path):
+    client, _app, paths, _q, _ = api
+    ctx = client.get("/v1/context", params={"path": str(paths["design"]), "chunk_index": 0, "window": 1}).json()
+    assert ctx["found"] is True and ctx["kind"] == "doc"
+    assert [c["chunk_index"] for c in ctx["chunks"]] == [0, 1]
+    notes = client.get("/v1/contexts").json()["contexts"]
+    assert [n["description"] for n in notes] == ["Test library"]
+
+    folder = tmp_path / "library" / "trips"
+    folder.mkdir()
+    put = client.put("/v1/contexts", json={"path": str(folder), "description": "  Travel plans "})
+    assert put.status_code == 200 and put.json() == {"path_prefix": str(folder.resolve()), "description": "Travel plans"}
+    assert len(client.get("/v1/contexts").json()["contexts"]) == 2
+    assert client.put("/v1/contexts", json={"path": "relative/dir", "description": "x"}).status_code == 400
+    assert client.put("/v1/contexts", json={"path": str(folder), "description": " "}).status_code == 400
+    assert client.delete("/v1/contexts", params={"path": str(folder)}).status_code == 200
+    assert client.delete("/v1/contexts", params={"path": str(folder)}).status_code == 404
+
+
+def test_thumbnails_for_photos_and_pdf_pages_only_from_the_index(api, tmp_path):
+    from PIL import Image
+
+    client, _app, paths, _q, calls = api
+    r = client.get("/v1/thumbnail", params={"path": str(paths["photo"]), "chunk_index": 0, "size": 32})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    with Image.open(io.BytesIO(r.content)) as img:
+        assert max(img.size) == 32
+    r = client.get("/v1/thumbnail", params={"path": str(paths["pdf"]), "chunk_index": 0})
+    assert r.status_code == 200 and calls == [("scan.pdf", 3)]
+    client.get("/v1/thumbnail", params={"path": str(paths["pdf"]), "chunk_index": 0})
+    assert len(calls) == 1  # served from the cache
+
+    stray = _png(tmp_path / "not_indexed.png")
+    assert client.get("/v1/thumbnail", params={"path": str(stray)}).status_code == 404
+    assert client.get("/v1/thumbnail", params={"path": str(paths["design"])}).status_code == 404
+    # A file that's gone since indexing.
+    paths["photo"].unlink()
+    assert client.get("/v1/thumbnail", params={"path": str(paths["photo"]), "size": 64}).status_code == 404
+
+
+def test_heic_photo_thumbnail_and_unreadable_photo(api, tmp_path):
+    from _heic_sample import HEIC_BYTES, HEIC_SIZE
+    from PIL import Image
+
+    client, app, paths, _q, _ = api
+    root = paths["photo"].parent
+    heic = root / "IMG_0001.HEIC"
+    heic.write_bytes(HEIC_BYTES)
+    broken = root / "broken.jpg"
+    broken.write_bytes(b"not a photo")
+    with StoreV2(app.state.db_path) as store:
+        d = store.upsert_directory(str(root), "root", scope="personal")
+        for ino, path in ((3001, heic), (3002, broken)):
+            store.upsert_vector(f"k_{ino}", _basis(1), dtype="float16")
+            _add_file(store, d, path, "image", "personal", [ChunkInput(0, f"k_{ino}", "image", preview=path.name)], ino)
+    r = client.get("/v1/thumbnail", params={"path": str(heic), "size": 48})
+    assert r.status_code == 200, r.text
+    with Image.open(io.BytesIO(r.content)) as img:
+        assert img.format == "JPEG" and max(img.size) == 48
+        assert img.size[0] / img.size[1] == pytest.approx(HEIC_SIZE[0] / HEIC_SIZE[1], rel=0.05)
+    assert client.get("/v1/thumbnail", params={"path": str(broken)}).status_code == 415
+
+
+def test_video_frame_thumbnail(api, tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    client, _app, paths, _q, _ = api
+    writer = cv2.VideoWriter(str(paths["video"]), cv2.VideoWriter_fourcc(*"mp4v"), 5, (64, 48))
+    if not writer.isOpened():
+        pytest.skip("this OpenCV build can't write mp4v")
+    for i in range(25):
+        writer.write(np.full((48, 64, 3), i * 10, dtype=np.uint8))
+    writer.release()
+    r = client.get("/v1/thumbnail", params={"path": str(paths["video"]), "chunk_index": 0})
+    assert r.status_code == 200, r.text
+    assert r.content[:2] == b"\xff\xd8"
+
+
+# --- Watch settings ----------------------------------------------------------------
+
+
+def test_watch_config_round_trip_and_validation(api, tmp_path):
+    client, app, _paths, _q, _ = api
+    first = client.get("/v1/watch/config").json()
+    assert first["saved"] is False and len(first["config"]["folders"]) == 1
+    assert first["path"] == str(tmp_path / "watch_config.json")
+
+    folder = tmp_path / "library"
+    secret = folder / "private"
+    hidden = folder / ".notes"
+    hidden.mkdir()
+    payload = {"folders": [str(folder), str(folder)], "deny": [str(secret)], "allow": [str(hidden), str(tmp_path.parent / "elsewhere")],
+               "include": ["apps"], "scope": "personal", "max_minutes": 5, "on_battery": True}
+    r = client.put("/v1/watch/config", json=payload)
+    assert r.status_code == 200, r.text
+    saved = r.json()
+    assert saved["saved"] is True
+    assert saved["config"]["folders"] == [str(folder)]
+    assert saved["config"]["max_minutes"] == 5.0
+    statuses = {(e["flag"], Path(e["path"]).name): e["status"] for e in saved["rules"]}
+    assert statuses[("deny", "private")] == "missing"
+    assert statuses[("allow", ".notes")] == "applies"
+    assert statuses[("allow", "elsewhere")] == "outside_roots"
+    assert json.loads((tmp_path / "watch_config.json").read_text())["version"] == 1
+    assert client.get("/v1/watch/config").json()["config"] == saved["config"]
+
+    for bad in ({"folders": []}, {"folders": ["relative"]}, {"folders": [str(folder)], "scope": "work"},
+                {"folders": [str(folder)], "include": ["kernel"]}, {"folders": [str(folder)], "max_minutes": -1},
+                {"folders": [str(folder)], "allow": [str(secret)], "deny": [str(secret)]},
+                {"folders": [str(folder)], "colour": "blue"}):
+        assert client.put("/v1/watch/config", json=bad).status_code == 400, bad
+
+    reset = client.delete("/v1/watch/config").json()
+    assert reset["saved"] is False and not (tmp_path / "watch_config.json").exists()
+
+
+def test_report_marks_a_stale_running_report_interrupted(tmp_path):
+    db = tmp_path / "x.db"
+    report = watch_settings.start_report(db, roots=[tmp_path], scope="personal", max_minutes=1)
+    assert watch_settings.read_report(db)["state"] == "running"
+    later = time.time() + 60 + watch_settings.RUNNING_GRACE_SECONDS + 5
+    assert watch_settings.read_report(db, now=later)["state"] == "interrupted"
+    watch_settings.finish_report(db, report, stats={"files_quarantined": 2, "held": True, "hold_reason": "on battery"})
+    done = watch_settings.read_report(db, now=later)
+    assert done["state"] == "finished" and done["files_indexed"] is None
+    assert watch_settings.report_problems(done) == [
+        "The last run waited: on battery.", "2 files couldn't be read and were set aside. They're tried again once they change."]
+
+
+# --- egemma2 watch --config and the run report ----------------------------------------
+
+
+def _write_config(tmp_path: Path, **extra) -> tuple[Path, Path]:
+    folder = tmp_path / "watched"
+    folder.mkdir(exist_ok=True)
+    (folder / "a.txt").write_text("hello there, some words")
+    (folder / "b.md").write_text("# notes\nmore words")
+    cfg = tmp_path / "watch_config.json"
+    watch_settings.save_watch_config(watch_settings.SavedWatchConfig.from_dict({"folders": [str(folder)], **extra}), cfg)
+    return cfg, folder
+
+
+def test_cli_watch_reads_saved_settings(tmp_path, capsys):
+    cfg, folder = _write_config(tmp_path, deny=[str(tmp_path / "watched" / "b.md")], max_minutes=3, scope="code")
+    common = ["watch", "--db", str(tmp_path / "i.db"), "--state-dir", str(tmp_path / "s"), "--dry-run", "--json"]
+    assert main([*common, "--config", str(cfg)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["roots"] == [str(folder)] and out["scope"] == "code" and out["max_minutes"] == 3.0
+    assert out["config_path"] == str(cfg)
+    assert out["deny"] == [str(folder / "b.md")] and out["files_discovered"] == 1
+
+    other = tmp_path / "other"
+    other.mkdir()
+    assert main([*common, "--config", str(cfg), "--scope", "personal", str(other)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["roots"] == [str(other)] and out["scope"] == "personal"
+
+    # The bare flag reads the default settings file (EGEMMA2_WATCH_CONFIG in these tests).
+    assert main([*common, "--config"]) == 0
+    assert json.loads(capsys.readouterr().out)["roots"] == [str(folder)]
+    assert main([*common, "--config", str(tmp_path / "nope.json")]) == 2
+    assert "No saved Watch settings" in capsys.readouterr().err
+
+
+def test_cli_watch_setup_carries_the_config_flag(tmp_path, capsys):
+    cfg, folder = _write_config(tmp_path)
+    assert main(["watch", "--setup", "--dry-run", "--json", "--db", str(tmp_path / "i.db"), "--config", str(cfg)]) == 0
+    out = capsys.readouterr().out
+    assert "--config" in out and str(cfg).replace("\\", "\\\\") in out
+    plan = json.loads(out)
+    assert plan.get("watch_paths", []) == []
+
+
+def test_cli_watch_writes_the_run_report(tmp_path, monkeypatch, capsys):
+    from egemma2 import watch_v2
+
+    cfg, folder = _write_config(tmp_path)
+    db = tmp_path / "i.db"
+    seen = {}
+
+    def fake_slice(config, **_kw):
+        seen["report"] = watch_settings.read_report(db)
+        return WatchStats(files_scanned=2, chunks_embedded_pass1=4, phase_order=["text"])
+
+    monkeypatch.setattr(watch_v2, "run_watch_slice", fake_slice)
+    monkeypatch.setenv("EGEMMA2_WATCH_TRIGGER", "schedule")
+    assert main(["watch", "--json", "--db", str(db), "--state-dir", str(tmp_path / "s"), "--config", str(cfg)]) == 0
+    capsys.readouterr()
+    assert seen["report"]["state"] == "running" and seen["report"]["trigger"] == "schedule"
+    report = watch_settings.read_report(db)
+    assert report["state"] == "finished" and report["stats"]["files_scanned"] == 2
+    assert report["roots"] == [str(folder)] and report["config_path"] == str(cfg)
+
+    def broken(config, **_kw):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(watch_v2, "run_watch_slice", broken)
+    with pytest.raises(RuntimeError):
+        main(["watch", "--json", "--db", str(db), "--state-dir", str(tmp_path / "s"), "--config", str(cfg)])
+    report = watch_settings.read_report(db)
+    assert report["state"] == "failed" and report["error"] == "RuntimeError: disk on fire"
+    assert watch_settings.report_problems(report) == ["The last run failed: RuntimeError: disk on fire"]
+
+
+# --- Watch status and runs over HTTP ------------------------------------------------
+
+
+def _wait_for_job(client, timeout=180.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = client.get("/v1/watch/run").json()["job"]
+        if job and job["state"] != "running":
+            return job
+        time.sleep(0.2)
+    raise AssertionError("Watch job did not finish")
+
+
+def test_dry_run_through_the_server_uses_the_real_cli(tmp_path):
+    cfg, folder = _write_config(tmp_path)
+    app = create_app(idle_timeout=0, db_path=tmp_path / "i.db", watch_state_dir=tmp_path / "s",
+                     watch_config_path=cfg)
+    with TestClient(app, base_url=BASE) as client:
+        started = client.post("/v1/watch/run", json={"dry_run": True})
+        assert started.status_code == 202 and started.json()["job"]["state"] == "running"
+        job = _wait_for_job(client)
+        assert job["state"] == "finished", job
+        assert job["dry_run"] is True and job["result"]["files_discovered"] == 2
+        assert job["result"]["roots"] == [str(folder)]
+        # A dry run leaves no index and no run report behind.
+        assert not (tmp_path / "i.db").exists()
+        assert client.get("/v1/watch/summary").json()["state"] == "never_run"
+
+
+_FAKE_CLI = textwrap.dedent('''
+    import json, sys, time
+    from pathlib import Path
+    from egemma2 import watch_settings
+
+    args = sys.argv[1:]
+    Path(args[args.index("--db") + 1] + ".args.json").write_text(json.dumps(args))
+    db = Path(args[args.index("--db") + 1])
+    mode = Path(sys.argv[0]).with_suffix(".mode").read_text().strip()
+    report = watch_settings.start_report(db, roots=[Path("/w")], scope="personal", max_minutes=10)
+    if mode == "sleep":
+        time.sleep(60)
+    if mode == "fail":
+        print("Error: the index uses another model", file=sys.stderr)
+        sys.exit(2)
+    stats = {"files_scanned": 3, "chunks_embedded_pass1": 7, "files_quarantined": 1, "timed_out_slice": False}
+    watch_settings.finish_report(db, report, stats=stats)
+    print(json.dumps(stats))
+''')
+
+
+@pytest.fixture
+def fake_watch(tmp_path):
+    script = tmp_path / "fake_cli.py"
+    script.write_text(_FAKE_CLI)
+    mode = script.with_suffix(".mode")
+    db = tmp_path / "index_v2.db"
+    app = create_app(idle_timeout=0, db_path=db, watch_state_dir=tmp_path / "s",
+                     watch_command_prefix=[sys.executable, str(script)])
+    unloads = []
+    app.state.engine.unload = lambda **kw: unloads.append(kw)
+    with TestClient(app, base_url=BASE) as client:
+        yield client, mode, db, unloads
+
+
+def test_run_now_status_and_widget_summary(fake_watch, tmp_path):
+    client, mode, db, unloads = fake_watch
+    mode.write_text("ok")
+    summary = client.get("/v1/watch/summary").json()
+    assert summary == {"state": "never_run", "files_indexed": None, "last_run": None, "problems": []}
+    assert client.post("/v1/watch/run").status_code == 202
+    job = _wait_for_job(client)
+    assert job["state"] == "finished" and job["result"]["chunks_embedded_pass1"] == 7
+    assert unloads, "the server frees its own weights before a run"
+    args = json.loads(Path(str(db) + ".args.json").read_text())
+    assert args[:2] == ["watch", "--json"] and "--dry-run" not in args and "--config" not in args
+
+    summary = client.get("/v1/watch/summary").json()
+    assert summary["state"] == "idle"
+    assert summary["last_run"]["trigger"] == "server" and summary["last_run"]["files_scanned"] == 3
+    assert summary["problems"] == ["1 file couldn't be read and was set aside. They're tried again once they change."]
+
+    status = client.get("/v1/watch/status").json()
+    assert status["running"] is False and status["last_run"]["state"] == "finished"
+    assert status["index"] == {"db_path": str(db.resolve()), "exists": False}
+    assert status["job"]["id"] == job["id"]
+    assert status["folders"][0]["files_indexed"] == 0
+
+
+def test_run_now_passes_saved_settings_and_index_identity(fake_watch, tmp_path):
+    client, mode, db, _ = fake_watch
+    mode.write_text("ok")
+    with StoreV2(db) as store:
+        store.ensure_compatible("org/model-x", 128)
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    assert client.put("/v1/watch/config", json={"folders": [str(folder)]}).status_code == 200
+    client.post("/v1/watch/run", json={"dry_run": False})
+    _wait_for_job(client)
+    args = json.loads(Path(str(db) + ".args.json").read_text())
+    assert args[args.index("--config") + 1] == str(tmp_path / "watch_config.json")
+    assert args[args.index("--model") + 1] == "org/model-x" and args[args.index("--dim") + 1] == "128"
+    status = client.get("/v1/watch/status").json()
+    assert status["config_saved"] is True and status["folders"] == [
+        {"path": str(folder), "exists": True, "files_indexed": 0}]
+    assert status["index"]["exists"] is True and status["index"]["files"] == 0
+
+
+def test_one_run_at_a_time_cancel_and_failure(fake_watch):
+    client, mode, db, _ = fake_watch
+    mode.write_text("sleep")
+    assert client.post("/v1/watch/run").status_code == 202
+    deadline = time.monotonic() + 60
+    while watch_settings.read_report(db) is None and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert client.post("/v1/watch/run").status_code == 409
+    assert client.post("/v1/watch/run", json={"dry_run": True}).status_code == 409
+    assert client.get("/v1/watch/summary").json()["state"] == "running"
+    assert client.post("/v1/watch/run/cancel").status_code == 200
+    assert _wait_for_job(client)["state"] == "cancelled"
+    assert client.post("/v1/watch/run/cancel").status_code == 404
+    # The stopped child couldn't close its report, so the server did.
+    report = watch_settings.read_report(db)
+    assert report["state"] == "cancelled" and report["finished_at"]
+    assert client.get("/v1/watch/summary").json()["state"] == "idle"
+
+    mode.write_text("fail")
+    client.post("/v1/watch/run")
+    job = _wait_for_job(client)
+    assert job["state"] == "failed" and job["error"] == "Error: the index uses another model"
+    assert job["exit_code"] == 2
+    problems = client.get("/v1/watch/summary").json()["problems"]
+    assert "The last run started here failed: Error: the index uses another model" in problems
+    report = watch_settings.read_report(db)
+    assert report["state"] == "failed" and report["error"] == "Error: the index uses another model"
+
+
+def test_server_stops_its_run_on_shutdown(tmp_path):
+    script = tmp_path / "fake_cli.py"
+    script.write_text(_FAKE_CLI)
+    script.with_suffix(".mode").write_text("sleep")
+    app = create_app(idle_timeout=0, db_path=tmp_path / "i.db", watch_command_prefix=[sys.executable, str(script)])
+    with TestClient(app, base_url=BASE) as client:
+        client.post("/v1/watch/run")
+    job = app.state.watch_runner.current()
+    assert job is not None and job.state == "cancelled"
