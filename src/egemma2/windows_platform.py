@@ -148,22 +148,51 @@ def _scheduled_args(watch_args: Sequence[fs_guards.PathLike]) -> list[str]:
     return args
 
 
+def _catch_up_args(watch_args: Sequence[fs_guards.PathLike]) -> list[str]:
+    """The hourly catch-up command: `watch --catch-up ...`. It sets its own time budget."""
+    args = [os.fspath(arg) for arg in watch_args]
+    if not args or not args[0]:
+        raise ValueError("watch_args must start with the target executable")
+    end = args.index("--") if "--" in args else len(args)
+    if any(arg == "--max-minutes" or arg.startswith("--max-minutes=") for arg in args[:end]):
+        raise ValueError("catch-up jobs choose their own time budget; leave out --max-minutes")
+    if "--catch-up" not in args[:end]:
+        args[end:end] = ["--catch-up"]
+    return args
+
+
 def render_task_xml(
     *,
     watch_args: Sequence[fs_guards.PathLike],
     times: Iterable[str] = _DEFAULT_TIMES,
     start_date: str = "2026-01-01",
     description: str = "egemma2 background indexing slice (10 minutes, AC power only).",
+    catch_up: bool = False,
 ) -> str:
     """Render a Task Scheduler 1.2 definition equivalent to the macOS LaunchAgent.
 
     Twice-daily slices, at most 10 minutes each, only on AC power, below-normal
     priority, never two at once, and only while the user is signed in so input
     idle telemetry and the user's own folders are available.
+
+    With `catch_up`, the hourly catch-up task instead: `watch --catch-up` every hour at :05, for up
+    to 8 hours, at normal task priority (the run lowers its own priority when it should), still
+    only on AC power and never two at once.
     """
-    args = _scheduled_args(watch_args)
+    args = _catch_up_args(watch_args) if catch_up else _scheduled_args(watch_args)
     command, arguments = args[0], subprocess.list2cmdline(args[1:])
     triggers = []
+    if catch_up:
+        triggers.append(
+            "    <CalendarTrigger>\n"
+            "      <Repetition><Interval>PT1H</Interval><Duration>P1D</Duration>"
+            "<StopAtDurationEnd>false</StopAtDurationEnd></Repetition>\n"
+            f"      <StartBoundary>{start_date}T00:05:00</StartBoundary>\n"
+            "      <Enabled>true</Enabled>\n"
+            "      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>\n"
+            "    </CalendarTrigger>"
+        )
+        times = ()
     for at in times:
         hour, _, minute = at.partition(":")
         if not (hour.isdigit() and minute.isdigit() and int(hour) < 24 and int(minute) < 60):
@@ -204,8 +233,8 @@ def render_task_xml(
         "    <Hidden>false</Hidden>\n"
         "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n"
         "    <WakeToRun>false</WakeToRun>\n"
-        "    <ExecutionTimeLimit>PT15M</ExecutionTimeLimit>\n"
-        "    <Priority>7</Priority>\n"
+        f"    <ExecutionTimeLimit>{'PT8H' if catch_up else 'PT15M'}</ExecutionTimeLimit>\n"
+        f"    <Priority>{5 if catch_up else 7}</Priority>\n"
         "  </Settings>\n"
         '  <Actions Context="Author">\n'
         "    <Exec>\n"
@@ -239,11 +268,22 @@ def build_setup_plan(
     # Task Scheduler does not inherit a virtualenv's PATH; pin the console script.
     found = shutil.which("egemma2")
     egemma2 = str(Path(found).absolute()) if found else str(Path(sys.executable).with_name("egemma2.exe"))
-    xml = render_task_xml(watch_args=[egemma2, "watch", "--db", str(db), *rule_args, "--", *roots])
+    watch_args = [egemma2, "watch", "--db", str(db), *rule_args, "--", *roots]
+    xml = render_task_xml(watch_args=watch_args)
+    catch_up_xml = render_task_xml(
+        watch_args=watch_args, catch_up=True,
+        description="egemma2 catch-up: extra indexing while a first index has a backlog (AC power only).",
+    )
+    catch_up_name = f"{task_name} catch-up"
+    catch_up_path = xml_path.with_name(xml_path.stem + "-catchup" + xml_path.suffix)
     create = subprocess.list2cmdline(["schtasks", "/Create", "/TN", task_name, "/XML", str(xml_path)])
+    create_catch_up = subprocess.list2cmdline(["schtasks", "/Create", "/TN", catch_up_name, "/XML", str(catch_up_path)])
     return {
         "task_name": task_name,
         "task_xml_path": str(xml_path),
+        "catch_up_task_name": catch_up_name,
+        "catch_up_task_xml_path": str(catch_up_path),
+        "catch_up_task_xml": catch_up_xml,
         "watch_paths": roots,
         "db_path": str(db),
         "rule_args": rule_args,
@@ -255,7 +295,11 @@ def build_setup_plan(
             "Install ffmpeg for audio and video (for example: winget install Gyan.FFmpeg).",
             f"Check a dry run first: {subprocess.list2cmdline([egemma2, 'watch', '--dry-run', '--db', str(db), *rule_args, '--', *roots])}",
             f"Register the twice-daily task from a normal (not elevated) terminal: {create}",
-            f"Remove it later with: schtasks /Delete /TN {task_name} /F",
+            f"Optional, to build a first index faster: register the hourly catch-up task too: {create_catch_up}. "
+            "It only works while the index has a backlog, as your catch_up setting says (overnight by "
+            "default: leave the computer on and plugged in overnight).",
+            f"Remove them later with: schtasks /Delete /TN {task_name} /F and "
+            f"{subprocess.list2cmdline(['schtasks', '/Delete', '/TN', catch_up_name, '/F'])}",
         ],
     }
 
@@ -265,4 +309,6 @@ def write_task_xml(plan: dict[str, Any]) -> Path:
     path = Path(plan["task_xml_path"])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(plan["task_xml"], encoding="utf-16")
+    if plan.get("catch_up_task_xml"):
+        Path(plan["catch_up_task_xml_path"]).write_text(plan["catch_up_task_xml"], encoding="utf-16")
     return path

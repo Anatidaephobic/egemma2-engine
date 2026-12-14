@@ -134,13 +134,27 @@ cached by path, size and modification time.
   "include": ["system"],
   "scope": "personal",
   "max_minutes": 5,
-  "on_battery": false
+  "on_battery": false,
+  "priority": "low",
+  "catch_up": "overnight",
+  "overnight_hours": [1, 7]
 }
 ```
 
 - `folders`: at least one absolute path. `allow`/`deny`: absolute paths; the most specific rule wins and a
   tie goes to deny. A path can't be in both.
-- `include`: `system`, `apps`. `scope`: `personal` or `code`. `max_minutes`: `0` means no cap.
+- `include`: `system`, `apps`. `scope`: `personal` or `code`.
+- `max_minutes`: the time budget for one run, busy-CPU waits included. `0` means no cap: the run goes until
+  the work is done and waits out busy-CPU pauses, however long. Battery, Low Power and heat still stop any
+  run at once.
+- `priority`: `low` (default) or `normal`. At `low`, each run lowers its own process priority, so your apps
+  always get the processor and disk first and Watch takes what's left. It keeps going, more slowly, while
+  you're busy, instead of pausing. At `normal` it runs at normal priority and pauses while other programs use
+  most of the CPU (90% on 8 or more cores). Battery, Low Power and heat stop it either way.
+- `catch_up`: `overnight` (default), `idle` or `off`: what the hourly catch-up job does while a first index
+  still has a backlog. `overnight` runs during `overnight_hours` (local hours `[start, end)`, default
+  `[1, 7]`, may wrap past midnight) at normal priority, keeping the computer awake while it runs. `idle`
+  runs up to 55 minutes at low priority once the computer has been idle for 15 minutes. `off` adds no runs.
 - Unknown keys or bad values get `400` with a readable `detail`.
 
 Response is the same as `GET`. `rules` lists each allow/deny entry with `status`: `applies`,
@@ -166,10 +180,13 @@ job that reads the file at each run, so later edits from Raycast take effect wit
 
 `last_run` is the report every real Watch run writes next to the index (`<db>.watch-report.json`), from the
 CLI, the scheduled job or the server: `{state, trigger, started_at, finished_at, duration_seconds, roots,
-scope, db_path, config_path, max_minutes, stats, error, files_indexed, version}`. `state` is `running`,
-`finished`, `failed`, `cancelled` or `interrupted` (a run that never finished). `trigger` is `server` for
-runs started through the API and `cli` for everything else, scheduled runs included (a launcher can set
-`EGEMMA2_WATCH_TRIGGER` to label its runs).
+scope, db_path, config_path, max_minutes, stats, error, files_indexed, files_indexed_at_start,
+files_per_minute, catch_up, priority, version}`. `state` is `running`, `finished`, `failed`, `cancelled` or
+`interrupted` (a run that never finished). `trigger` is `server` for runs started through the API,
+`catch_up` for catch-up runs and `cli` for everything else, scheduled runs included (a launcher can set
+`EGEMMA2_WATCH_TRIGGER` to label its runs). `catch_up` says why a catch-up run ran ("catching up
+overnight") and `priority` how the run was scheduled ("low priority (macOS background)"). A catch-up run
+that had nothing to do writes no report.
 
 ### `GET /v1/watch/summary` (widget)
 
@@ -184,11 +201,24 @@ Small and cheap, for a widget that refreshes every 10 seconds or more:
                "chunks_backfilled": 0, "files_deleted": 1, "files_quarantined": 0, "quarantined_files": [],
                "audio_waiting_files": 0, "missing_audio_tools": [],
                "timed_out": false, "held": false, "hold_reason": null},
+  "waiting": null,
+  "catch_up": {"mode": "overnight", "overnight_hours": [1, 7], "backlog": true, "files_waiting": 5200,
+               "folders_waiting": 0, "still_finding_files": false, "folders_not_started": [],
+               "files_per_minute": 21.4, "estimate_minutes": 243.0},
   "problems": []
 }
 ```
 
-`state` is `running`, `idle` or `never_run`. A file Watch can't read (a corrupt photo, say) doesn't stop the
+`catch_up` shows how far a first index has to go: `backlog` is true while a watched folder hasn't finished
+its first pass (`still_finding_files`, with `folders_waiting` still to look through) or found files wait to be
+indexed (`files_waiting`). `files_per_minute` is the speed of the last run that added at least 20 files in a
+minute or more, and `estimate_minutes` is the indexing time left at that speed; it is `null` until every file
+has been found, since the total isn't known yet. `/v1/watch/status` has the same `catch_up` object.
+
+`state` is `running`, `waiting`, `idle` or `never_run`. `waiting` means a run started here was paused by a
+safety hold and will try again by itself; then the `waiting` object is
+`{"reason": "the computer is on battery", "resume_at": "…", "attempts": 2}` and `problems` says the same in a
+sentence. Otherwise `waiting` is `null`. A file Watch can't read (a corrupt photo, say) doesn't stop the
 run: it is set aside until it changes, counted in `files_quarantined`, named in `quarantined_files` (up to 50)
 and mentioned in `problems`.
 
@@ -208,9 +238,20 @@ their first 8 MB are indexed.
   model the index was built with. `409` if a run is already going (from the server, or a real run from
   anywhere else).
 - `GET /v1/watch/run` → `{job}` or `{job: null}`.
-- `POST /v1/watch/run/cancel` → stops the server's run; `404` if none.
+- `POST /v1/watch/run/cancel` → stops the server's run, or the wait before its next try; `404` if none.
 
-`job`: `{id, dry_run, state, started_at, finished_at, exit_code, result, error, stderr_tail}`, with `state`
-`running`, `finished`, `failed` or `cancelled`. For a dry run, `result` is the plan
+`job`: `{id, dry_run, state, started_at, finished_at, exit_code, result, error, stderr_tail, attempts,
+will_resume, resume_at, waiting_reason, gave_up}`, with `state` `running`, `waiting`, `finished`, `failed` or
+`cancelled`.
+
+A real run that a safety hold stops (on battery, Low Power Mode, too hot, or another Watch run using the index)
+doesn't end there. The job goes to `waiting`, with `will_resume: true`, the plain reason in `waiting_reason`
+and the next try in `resume_at`, and tries again after 1, 2, 5 and 10 minutes, then every 30 minutes. Each try
+checks the holds before loading anything, so a try while the hold lasts ends at once, and each try gets the
+saved `max_minutes` budget again. `attempts` counts the tries. While a run waits, `POST /v1/watch/run` means
+"try now" and returns the same job, a dry run gets `409`, and `POST /v1/watch/run/cancel` ends the wait. After a
+day of holds the job finishes with `gave_up: true` and a line in `problems`. A run that ends because it reached
+its time cap, or because the computer stayed busy until then, does not wait: the next scheduled run picks up
+where it left off. The wait ends when the server stops. For a dry run, `result` is the plan
 (`{dry_run: true, roots, scope, …, files: […]}`) and nothing is embedded. For a real run, `result` is the
 run's stats. Poll `GET /v1/watch/run` every second or two while `state` is `running`.

@@ -568,7 +568,11 @@ def _cmd_index_deep(args: argparse.Namespace, db_path: Path, *, existing: bool) 
         max_minutes=0,  # A foreground request is not limited to a scheduled watch slice.
         allow_on_battery=True,
     )
-    stats = run_watch_slice(config)
+    def report_cpu_wait() -> None:
+        print("Deep indexing paused: the computer is busy. It goes on by itself once it's quieter "
+              "(Ctrl-C stops; progress is saved).", file=sys.stderr, flush=True)
+
+    stats = run_watch_slice(config, on_cpu_wait=report_cpu_wait)
     with StoreV2(db_path) as store:
         print(json.dumps({**asdict(stats), **store.stats()}, indent=2))
     if stats.held:
@@ -1122,7 +1126,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             # Writes the task definition only; registering it is left to the user (see instructions).
             plan["task_xml_written"] = str(write_task_xml(plan))
         if args.json:
-            print(json.dumps({k: v for k, v in plan.items() if k != "task_xml"}, indent=2, default=str))
+            print(json.dumps({k: v for k, v in plan.items() if k not in {"task_xml", "catch_up_task_xml"}}, indent=2, default=str))
         else:
             print(f"egemma2 scheduled task plan (dry_run={args.dry_run}): {plan['task_xml_path']}")
             for step in plan["instructions"]:
@@ -1139,7 +1143,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             # Writes the unit files only; enabling the timer is left to the user (see instructions).
             plan["units_written"] = [str(path) for path in write_units(plan)]
         if args.json:
-            print(json.dumps({k: v for k, v in plan.items() if k not in {"service_unit", "timer_unit"}},
+            print(json.dumps({k: v for k, v in plan.items() if k not in {"service_unit", "timer_unit",
+                                                                         "catch_up_service_unit", "catch_up_timer_unit"}},
                              indent=2, default=str))
         else:
             print(f"egemma2 systemd user timer plan (dry_run={args.dry_run}): {plan['timer_path']}")
@@ -1161,6 +1166,42 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             print(f"Egemma2Helper setup plan (dry_run={args.dry_run}): app={plan.get('app_dir')}")
         return 0
 
+    from . import catch_up as catch_up_mod
+    from .priority import apply_priority
+
+    priority = args.priority or (saved.priority if saved else "low")
+    pause_when_busy: Optional[bool] = None
+    keep_awake = False
+    catch_up_reason: Optional[str] = None
+    if args.catch_up:
+        mode = saved.catch_up if saved else "overnight"
+        hours = saved.overnight_hours if saved else catch_up_mod.DEFAULT_OVERNIGHT_HOURS
+        backlog = catch_up_mod.read_backlog(db_path, roots, scope)
+        idle = None
+        if mode == "idle":
+            from .watch_v2 import _default_telemetry
+
+            idle = catch_up_mod.idle_seconds(_default_telemetry)
+        plan = catch_up_mod.plan_catch_up(mode, hours, catch_up_mod.local_now(), backlog, idle)
+        if not plan.run:
+            if args.json:
+                print(json.dumps({"catch_up": mode, "ran": False, "reason": plan.reason, "backlog": backlog}))
+            else:
+                print(f"No catch-up run: {plan.reason}.")
+            return 0
+        max_minutes, priority = plan.max_minutes, plan.priority
+        pause_when_busy, keep_awake, catch_up_reason = plan.pause_when_busy, plan.keep_awake, plan.reason
+
+    priority_words = f"{priority} priority"
+    if not args.dry_run:
+        applied = apply_priority(priority)
+        priority_words = applied.how
+        if pause_when_busy is None:
+            pause_when_busy = not applied.lowered
+        if applied.requested == "low" and not applied.lowered and not args.json:
+            print(f"Watch runs at {applied.how}; it pauses while other programs keep the CPU busy.",
+                  file=sys.stderr)
+
     config = WatchConfig(
         roots=roots,
         db_path=db_path,
@@ -1169,6 +1210,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         model_id=resolve_model_id(args.model),
         dim=int(args.dim),
         max_minutes=max_minutes,
+        pause_when_busy=True if pause_when_busy is None else pause_when_busy,
+        priority=priority_words,
         allow_on_battery=on_battery,
         include_system=bool(args.include_system),
         include=include,
@@ -1207,6 +1250,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 "model_id": config.model_id,
                 "dim": config.dim,
                 "max_minutes": config.max_minutes,
+                "priority": priority,
                 "allow_on_battery": config.allow_on_battery,
                 "include_system": config.include_system,
                 "include": sorted(included),
@@ -1229,13 +1273,24 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         return 0
 
     def report_cpu_wait() -> None:
-        print("Watch paused: Mac is busy. Checking again before the slice deadline.", file=sys.stderr, flush=True)
+        until = "until it's quieter" if not config.max_minutes else "before the time cap"
+        print(f"Watch paused: the computer is busy. Checking again every few seconds {until}.",
+              file=sys.stderr, flush=True)
 
     report = watch_settings.start_report(
         db_path, roots=roots, scope=scope, max_minutes=max_minutes, config_path=config_path,
+        trigger="catch_up" if args.catch_up and not os.environ.get("EGEMMA2_WATCH_TRIGGER") else None,
+        catch_up=catch_up_reason, priority=priority_words,
     )
     try:
-        stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait)
+        if keep_awake:
+            with catch_up_mod.keep_awake() as awake:
+                if not args.json:
+                    print(f"Catch-up run: {catch_up_reason}, {awake}, up to {max_minutes:g} minutes.",
+                          file=sys.stderr, flush=True)
+                stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait)
+        else:
+            stats = run_watch_slice(config, on_cpu_wait=None if args.json else report_cpu_wait)
     except BaseException as exc:
         watch_settings.finish_report(db_path, report, error=f"{type(exc).__name__}: {exc}" if str(exc)
                                      else type(exc).__name__)
@@ -1245,7 +1300,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         print(json.dumps(asdict(stats), indent=2))
     else:
         if stats.cpu_wait_timed_out:
-            print("Watch deferred: Mac stayed busy until the slice deadline. Any progress is saved for the next run.")
+            print("Watch deferred: the computer stayed busy until the slice deadline. Any progress is saved for the next run.")
         print(
             f"Watch slice finished: phases={stats.phase_order}, scanned={stats.files_scanned}, "
             f"moved={stats.files_moved}, pass1={stats.chunks_embedded_pass1}, "
@@ -1468,8 +1523,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--dim", type=int, default=256, help="Matryoshka embedding dimension (default: 256).")
     p_watch.add_argument(
         "--max-minutes", type=float, default=None,
-        help="Work-slice wall-clock cap including CPU waits (default: the saved --config value, else 10.0; "
-             "0 disables the cap and CPU retries).",
+        help="Wall-clock cap for this run, CPU waits included (default: the saved --config value, else 10.0). "
+             "0 means no cap: run until done, waiting out busy-CPU pauses. Battery, Low Power and heat "
+             "still stop a run at once.",
     )
     p_watch.add_argument(
         "--config", nargs="?", const="", default=None, metavar="PATH",
@@ -1478,6 +1534,17 @@ def build_parser() -> argparse.ArgumentParser:
              "here replace the saved folders; --allow, --deny and --include add to the saved rules.",
     )
     p_watch.add_argument("--on-battery", action="store_true", help="Allow indexing while running on battery power.")
+    p_watch.add_argument(
+        "--priority", choices=["low", "normal"], default=None,
+        help="low (default, or the saved setting): run at low process priority, so your apps always come "
+             "first and Watch keeps going more slowly while they are busy. normal: normal priority, pausing "
+             "while other programs keep the CPU nearly full.",
+    )
+    p_watch.add_argument(
+        "--catch-up", action="store_true",
+        help="A catch-up run (the schedule starts one every hour): does work only while the index still has a "
+             "backlog, as the saved catch_up setting says (overnight, idle or off), and otherwise ends at once.",
+    )
     p_watch.add_argument(
         "--include", action="append", choices=["system", "apps"], metavar="{system,apps}",
         help="Index a category of folders skipped by default; repeatable. system: the OS itself "

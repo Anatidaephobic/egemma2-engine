@@ -110,6 +110,21 @@ def test_setup_plan_never_registers_and_writes_utf16(tmp_path: Path) -> None:
     written = windows_platform.write_task_xml(plan)
     assert written.read_bytes()[:2] in (b"\xff\xfe", b"\xfe\xff")
     assert "<Task" in written.read_text(encoding="utf-16")
+    catch_up = Path(plan["catch_up_task_xml_path"])
+    assert catch_up.name == "task-catchup.xml" and "--catch-up" in catch_up.read_text(encoding="utf-16")
+    assert any(plan["catch_up_task_name"] in step for step in plan["instructions"])
+
+
+def test_catch_up_task_runs_hourly_on_ac_power_and_sets_its_own_budget() -> None:
+    xml = windows_platform.render_task_xml(watch_args=["egemma2", "watch", "--db", "x.db", "--", "C:\\docs"],
+                                           catch_up=True)
+    assert "<Interval>PT1H</Interval>" in xml and "T00:05:00" in xml
+    assert "<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>" in xml
+    assert "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" in xml
+    assert "<ExecutionTimeLimit>PT8H</ExecutionTimeLimit>" in xml and "<WakeToRun>false</WakeToRun>" in xml
+    assert "--catch-up --" in xml and "--max-minutes" not in xml
+    with pytest.raises(ValueError, match="own time budget"):
+        windows_platform.render_task_xml(watch_args=["egemma2", "watch", "--max-minutes", "10"], catch_up=True)
 
 
 # --- system folders and cloud placeholders --------------------------------------

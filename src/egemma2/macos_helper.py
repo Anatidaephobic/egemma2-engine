@@ -23,6 +23,7 @@ DEFAULT_HELPER_APP = Path.home() / "Applications" / "Egemma2Helper.app"
 DEFAULT_SIGNER_CN = "Egemma2 Local Signer"
 DEFAULT_LAUNCHAGENT_LABEL = "local.egemma2.watch"
 DEFAULT_LAUNCHAGENT_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{DEFAULT_LAUNCHAGENT_LABEL}.plist"
+CATCH_UP_LAUNCHAGENT_LABEL = "local.egemma2.watch-catchup"
 MAX_HTML_RENDER_BYTES = 2 * 1024 * 1024
 DEFAULT_PDF_RENDER_EDGE = 1600
 MAX_PDF_RENDER_EDGE = 2048
@@ -114,6 +115,33 @@ def render_launchd_plist(
     })
 
 
+def render_catch_up_plist(
+    *,
+    helper_executable: fs_guards.PathLike,
+    watch_args: Sequence[fs_guards.PathLike],
+    label: str = CATCH_UP_LAUNCHAGENT_LABEL,
+    log_dir: fs_guards.PathLike = _DEFAULT_LOG_DIR,
+) -> str:
+    """The hourly catch-up LaunchAgent: `watch --catch-up` at :05 past every hour.
+
+    The run does nothing unless the index has a backlog, picks its own time budget and priority (low
+    while you might be using the Mac, normal overnight), and keeps the Mac awake with caffeinate while
+    it works. launchd runs a missed hour once the Mac wakes; it never wakes the Mac itself.
+    """
+    from .windows_platform import _catch_up_args
+
+    args = _catch_up_args(watch_args)
+    logs = _absolute(log_dir)
+    return _xml_plist({
+        "Label": label,
+        "ProgramArguments": [str(_absolute(helper_executable)), "exec", "--", *args],
+        "StartCalendarInterval": [{"Minute": 5}],
+        "ProcessType": "Standard",
+        "StandardOutPath": str(logs / f"{label}.out.log"),
+        "StandardErrorPath": str(logs / f"{label}.err.log"),
+    })
+
+
 def compile_helper_app(
     app_dir: fs_guards.PathLike,
     *,
@@ -157,10 +185,10 @@ def build_setup_plan(
     checked = roots if preflight_paths is None else [str(_absolute(path)) for path in preflight_paths]
     # launchd does not inherit the interactive shell's PATH.
     egemma2 = _absolute(shutil.which("egemma2") or Path.home() / ".local/bin/egemma2")
-    launchd = render_launchd_plist(
-        helper_executable=helper,
-        watch_args=[egemma2, "watch", "--db", db, *map(str, rule_args), "--", *roots],
-    )
+    watch_args = [egemma2, "watch", "--db", db, *map(str, rule_args), "--", *roots]
+    launchd = render_launchd_plist(helper_executable=helper, watch_args=watch_args)
+    catch_up = render_catch_up_plist(helper_executable=helper, watch_args=watch_args)
+    catch_up_plist = plist.with_name(f"{CATCH_UP_LAUNCHAGENT_LABEL}.plist")
     return {
         "app_dir": str(app),
         "helper_executable": str(helper),
@@ -170,6 +198,8 @@ def build_setup_plan(
         "signer_cn": signer_cn,
         "info_plist": render_info_plist(),
         "launchd_plist": launchd,
+        "catch_up_plist_path": str(catch_up_plist),
+        "catch_up_launchd_plist": catch_up,
         "instructions": [
             f"In Keychain Access, use Certificate Assistant to create a Self Signed Root "
             f"with Certificate Type Code Signing, named {signer_cn!r}, in the login Keychain. "
@@ -180,6 +210,10 @@ def build_setup_plan(
             "Do not schedule the watch if any root is unreadable.",
             f"Create {_DEFAULT_LOG_DIR} and {plist.parent}, save the LaunchAgent plist at {plist}, then run "
             f'launchctl bootstrap "gui/$(id -u)" {shlex.quote(str(plist))}.',
+            f"Optional, to build a first index faster: save the catch-up plist at {catch_up_plist} and run "
+            f'launchctl bootstrap "gui/$(id -u)" {shlex.quote(str(catch_up_plist))}. It only works while the '
+            "index has a backlog, as your catch_up setting says (overnight by default: leave the Mac plugged "
+            "in and awake overnight; it keeps itself awake once a run starts).",
         ],
     }
 
