@@ -108,7 +108,9 @@ def test_windows_location_rules(path, reason, category):
     for include in guards.INCLUDE_CATEGORIES:
         expected = None if include == category else reason
         assert _rules(include=[include]).name_reason(path) == expected, include
-    assert _rules(include_system=True).name_reason(path) == (None if category else reason)
+    # --include-system is the system category alone; apps stay out unless asked for.
+    assert _rules(include_system=True).name_reason(path) == (None if category == "system" else reason)
+    assert _rules(include_apps=True).name_reason(path) == (None if category == "apps" else reason)
 
 
 @pytest.mark.parametrize("path", [
@@ -238,7 +240,8 @@ def test_real_system_and_app_folders_follow_their_category():
         path = os.environ[name]
         assert _check(path) == reason, path
         assert _check(path, include=(category,)) is None, path
-        assert _check(path, include_system=True) is None, path
+        # --include-system / --include-apps each lift only their own category.
+        assert _check(path, include_system=True) == (None if category == "system" else reason), path
         other = "apps" if category == "system" else "system"
         assert _check(path, include=(other,)) == reason, path
         assert _check(path, allow=(path,)) is None, path
@@ -275,7 +278,7 @@ def test_real_system_folder_spellings_are_system_trees():
 def test_real_app_data_and_containers_are_never_roots():
     home = Path.home()
     for path in (home / "AppData" / "Roaming", home / "AppData" / "Local" / "Programs"):
-        assert _check(path, include_system=True) == "home_library", path
+        assert _check(path, include=("system", "apps")) == "home_library", path
     assert _check(Path(home.anchor)) == "container_root"
     assert _check(home.parent) == "container_root"
     assert _check(home.parent / "Default", include_system=True) == "private_system"

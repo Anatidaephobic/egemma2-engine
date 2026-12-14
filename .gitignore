@@ -21,3 +21,6 @@ dist/
 *.npy
 *.tmp
 .pi/
+
+# Launcher app build output
+launcher/target/

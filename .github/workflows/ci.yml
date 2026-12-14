@@ -81,3 +81,79 @@ jobs:
 
       - name: Test (weight-free)
         run: uv run --no-sync pytest -q -m "not weights" -rs
+
+  launcher:
+    name: Launcher app (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@v5
+
+      # The same Rust that launcher/rust-toolchain.toml pins (GPUI 0.3 needs 1.100 or newer).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher
+
+      - name: Install GPUI's Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libxcb1-dev
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      # On Linux, also run the app's API client against a real `egemma2 serve` on a tiny test
+      # index (a random-weight model, so nothing is downloaded).
+      - uses: astral-sh/setup-uv@v7
+        if: runner.os == 'Linux'
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+
+      - name: Live server test
+        if: runner.os == 'Linux'
+        working-directory: .
+        env:
+          EGEMMA2_BACKEND: torch
+          EGEMMA2_DEVICE: cpu
+        run: |
+          uv venv
+          uv pip install --torch-backend=cpu -e . --group dev
+          fx="$RUNNER_TEMP/lfx"
+          uv run --no-sync python launcher/tests/fixture.py "$fx"
+          uv run --no-sync egemma2 serve --db "$fx/index_v2.db" --watch-config "$fx/watch_config.json" \
+            --state-dir "$fx/watch_state" --model "$fx/tiny-model" --dtype fp32 --port 8174 \
+            > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:8174/health >/dev/null && break; sleep 1; done
+          cd launcher
+          EGEMMA2_LAUNCHER_LIVE_URL=http://127.0.0.1:8174 cargo test --locked live_server -- --nocapture
+          kill %1 || true
+
+      - name: Server log
+        if: failure() && runner.os == 'Linux'
+        working-directory: .
+        run: cat "$RUNNER_TEMP/serve.log" || true

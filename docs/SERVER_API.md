@@ -171,12 +171,19 @@ job that reads the file at each run, so later edits from Raycast take effect wit
   "running": false,
   "config_path": "…/watch_config.json", "config_saved": true, "config": {…}, "rules": […],
   "index": {"db_path": "…/index_v2.db", "exists": true, "model_id": "…", "dim": 768, "files": 1520, "chunks": 9031, "vectors": 8800},
-  "folders": [{"path": "/Users/me/Documents", "exists": true, "files_indexed": 1200}],
+  "folders": [{"path": "/Users/me/Documents", "exists": true, "files_indexed": 1200, "reaches": []}],
+  "left_out": {"system": 0, "apps": 14},
   "last_run": {…report…},
   "job": {…job…} ,
   "problems": ["3 files couldn't be read and were set aside."]
 }
 ```
+
+Each folder's `reaches` lists the `--include` categories it runs into by where it is: a whole drive or
+`/` reaches both, `/Applications` or `Program Files` reaches `apps`, `/System` or `C:\Windows` reaches
+`system`, and an ordinary folder reaches none. `left_out` counts what the newest run or finished preview
+skipped per category (`system`: system trees; `apps`: app trees and app bundles found inside your folders),
+so an app can offer those switches only where they apply.
 
 `last_run` is the report every real Watch run writes next to the index (`<db>.watch-report.json`), from the
 CLI, the scheduled job or the server: `{state, trigger, started_at, finished_at, duration_seconds, roots,
@@ -238,7 +245,8 @@ their first 8 MB are indexed.
   model the index was built with. `409` if a run is already going (from the server, or a real run from
   anywhere else).
 - `GET /v1/watch/run` → `{job}` or `{job: null}`.
-- `POST /v1/watch/run/cancel` → stops the server's run, or the wait before its next try; `404` if none.
+- `POST /v1/watch/run/cancel` → stops the server's run, or the wait before its next try; `404` if none. The
+  run is asked to stop and, if it is still going 5 seconds later, ended outright. Progress so far stays saved.
 
 `job`: `{id, dry_run, state, started_at, finished_at, exit_code, result, error, stderr_tail, attempts,
 will_resume, resume_at, waiting_reason, gave_up}`, with `state` `running`, `waiting`, `finished`, `failed` or
@@ -255,3 +263,9 @@ its time cap, or because the computer stayed busy until then, does not wait: the
 where it left off. The wait ends when the server stops. For a dry run, `result` is the plan
 (`{dry_run: true, roots, scope, …, files: […]}`) and nothing is embedded. For a real run, `result` is the
 run's stats. Poll `GET /v1/watch/run` every second or two while `state` is `running`.
+
+Searches go first. A running Watch pauses between batches while a search is being answered and for 4 seconds
+after the last one (at most 20 seconds per pause), so someone typing a few searches in a row isn't slowed by it.
+The server writes one line per search to stderr with its time (`[14:02:11] search 312 ms · query 290 ms · 200`,
+plus `loaded the model first` when it had to), and one line per start or stop of a run naming the client's
+`User-Agent`.

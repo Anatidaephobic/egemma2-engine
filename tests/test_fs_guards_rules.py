@@ -110,7 +110,9 @@ def test_windows_include_categories_and_allow_lift_their_own_rules():
     assert _win(include=["apps"]).name_reason(program_files) is None
     assert _win(include=["apps"]).name_reason(windows) == "system_tree"
     assert _win(include=["system"]).name_reason(windows) is None
-    assert _win(include_system=True).name_reason(program_files) is None
+    # System files and apps are separate switches: system never brings in Program Files.
+    assert _win(include_system=True).name_reason(program_files) == "app_tree"
+    assert _win(include_system=True).name_reason(windows) is None
     assert _win(allow=[r"C:\Program Files\Vendor"]).name_reason(program_files) is None
     # A deny still beats --include.
     assert _win(include=["apps"], deny=[r"C:\Program Files"]).name_reason(program_files) == "denied"
@@ -193,7 +195,9 @@ def test_allow_on_gen_schemas_lifts_the_pair_it_ends_in():
 def test_unknown_include_category_is_refused():
     with pytest.raises(ValueError):
         guards.normalize_include(["everything"])
-    assert guards.normalize_include([], include_system=True) == {"system", "apps"}
+    assert guards.normalize_include([], include_system=True) == {"system"}
+    assert guards.normalize_include([], include_apps=True) == {"apps"}
+    assert guards.normalize_include([], include_system=True, include_apps=True) == {"system", "apps"}
 
 
 # --- A real folder on this machine --------------------------------------------------
@@ -286,3 +290,27 @@ def test_real_hard_floor_comes_before_the_container_check(tmp_path):
     assert rules.floor_reason(r"\\wsl$\Ubuntu\home") is None
     assert rules.name_reason(r"\\wsl$\Ubuntu\home") == "virtual_tree"
     assert not rules.is_container(r"\\wsl$\Ubuntu\home")
+
+
+def test_categories_reached_by_a_chosen_folder():
+    mac, linux, win = guards.posix_tables(), guards.linux_tables(), guards.windows_tables(
+        {"SystemRoot": r"C:\Windows", "ProgramData": r"C:\ProgramData", "ProgramFiles": r"C:\Program Files",
+         "ProgramFiles(x86)": r"C:\Program Files (x86)"}, known_folders={})
+    assert guards.categories_reached("/", mac) == {"system", "apps"}
+    assert guards.categories_reached("/Applications", mac) == {"apps"}
+    assert guards.categories_reached("/Applications/Xcode.app/Contents", mac) == {"apps"}
+    assert guards.categories_reached("/System/Library", mac) == {"system"}
+    assert guards.categories_reached("/Users/me/Documents", mac) == set()
+    assert guards.categories_reached("/", linux) == {"system", "apps"}
+    assert guards.categories_reached("/opt", linux) == {"apps"}
+    assert guards.categories_reached("/home/me/Pictures", linux) == set()
+    assert guards.categories_reached("C:\\", win) == {"system", "apps"}
+    assert guards.categories_reached("D:\\", win) == {"system", "apps"}
+    assert guards.categories_reached(r"C:\Program Files\Vendor", win) == {"apps"}
+    assert guards.categories_reached(r"C:\Users\Ana\Documents", win) == set()
+
+
+def test_left_out_counts_group_skips_by_switch():
+    skips = {"system_tree": 4, "app_tree": 2, "system_package": 3, "hidden": 9}
+    assert guards.left_out_counts(skips) == {"system": 4, "apps": 5}
+    assert guards.left_out_counts(None) == {"system": 0, "apps": 0}

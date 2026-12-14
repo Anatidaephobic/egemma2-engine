@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 import textwrap
 import time
@@ -132,6 +133,15 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(app.state.engine, "embed_texts", fake_embed_texts)
     with TestClient(app, base_url=BASE) as client:
         yield client, app, paths, queries, calls
+
+
+def test_each_search_logs_its_timing(api, capsys):
+    client, *_ = api
+    capsys.readouterr()
+    assert client.post("/v1/search", json={"query": "calibration", "min_z": 0}).status_code == 200
+    lines = [line for line in capsys.readouterr().err.splitlines() if "search " in line]
+    assert len(lines) == 1
+    assert re.search(r"\] search \d+ ms · query \d+ ms( · loaded the model first)? · 200$", lines[0]), lines[0]
 
 
 def test_only_local_clients_are_served(tmp_path):
@@ -534,7 +544,7 @@ def test_run_now_passes_saved_settings_and_index_identity(fake_watch, tmp_path):
     assert args[args.index("--model") + 1] == "org/model-x" and args[args.index("--dim") + 1] == "128"
     status = client.get("/v1/watch/status").json()
     assert status["config_saved"] is True and status["folders"] == [
-        {"path": str(folder), "exists": True, "files_indexed": 0}]
+        {"path": str(folder), "exists": True, "files_indexed": 0, "reaches": []}]
     assert status["index"]["exists"] is True and status["index"]["files"] == 0
 
 
@@ -565,6 +575,42 @@ def test_one_run_at_a_time_cancel_and_failure(fake_watch):
     assert "The last run started here failed: Error: the index uses another model" in problems
     report = watch_settings.read_report(db)
     assert report["state"] == "failed" and report["error"] == "Error: the index uses another model"
+
+
+def test_the_log_names_the_app_that_starts_or_stops_an_update(fake_watch, capsys):
+    client, mode, _, _ = fake_watch
+    mode.write_text("sleep")
+    capsys.readouterr()
+    assert client.post("/v1/watch/run", headers={"user-agent": "egemma2-launcher/0.1.0"}).status_code == 202
+    assert client.post("/v1/watch/run/cancel", headers={"user-agent": "Raycast/1.0"}).status_code == 200
+    _wait_for_job(client)
+    err = capsys.readouterr().err
+    assert re.search(r"\] start update from egemma2-launcher/0\.1\.0 · 202", err), err
+    assert re.search(r"\] stop update from Raycast/1\.0 · 200", err), err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no polite stop to ignore")
+def test_stop_ends_a_run_that_ignores_the_polite_stop(tmp_path):
+    runner = WatchJobRunner()
+    runner.stop_grace_seconds = 0.3
+    ready = tmp_path / "ready"
+    script = (
+        "import signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "open(sys.argv[1], 'w').close()\n"
+        "time.sleep(60)\n"
+    )
+    runner.start([sys.executable, "-c", script, str(ready)], dry_run=False)
+    deadline = time.monotonic() + 30
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ready.exists()
+    t0 = time.monotonic()
+    assert runner.cancel() is not None
+    while runner.current().state == "running" and time.monotonic() - t0 < 20:
+        time.sleep(0.02)
+    assert runner.current().state == "cancelled"
+    assert time.monotonic() - t0 < 10
 
 
 def _wait_for_state(client, state, timeout=60.0) -> dict:
@@ -652,6 +698,25 @@ def test_server_stops_its_run_on_shutdown(tmp_path):
         client.post("/v1/watch/run")
     job = app.state.watch_runner.current()
     assert job is not None and job.state == "cancelled"
+
+
+def test_file_counts_skip_folder_summaries(fake_watch, tmp_path):
+    """Watch adds a ".folder_gist" row for a folder of pictures; it isn't a file."""
+    client, _mode, db, _ = fake_watch
+    folder = tmp_path / "pictures"
+    folder.mkdir()
+    with StoreV2(db) as store:
+        store.ensure_compatible("org/model-x", 128)
+        d = store.upsert_directory(str(folder), "pictures", scope="personal")
+        for i, name in enumerate(["a.png", "b.png"]):
+            store.upsert_file(dir_id=d, path=folder / name, dev=1, ino=10 + i, mtime=1.0, size=1, kind="image")
+        store.upsert_file(dir_id=d, path=folder / ".folder_gist", dev=-1, ino=-d, mtime=0.0, size=2, kind="folder")
+    assert client.put("/v1/watch/config", json={"folders": [str(folder)]}).status_code == 200
+    assert client.get("/v1/watch/summary").json()["files_indexed"] == 2
+    status = client.get("/v1/watch/status").json()
+    assert status["index"]["files"] == 2
+    assert status["folders"] == [{"path": str(folder), "exists": True, "files_indexed": 2, "reaches": []}]
+    assert status["left_out"] == {"system": 0, "apps": 0}
 
 
 def _folder_alias(tmp_path: Path, target: Path) -> Path:

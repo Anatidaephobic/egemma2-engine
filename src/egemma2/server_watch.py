@@ -29,6 +29,8 @@ _STDERR_TAIL_CHARS = 4000
 # tries again after these waits, then every 30 minutes, for up to a day.
 RESUME_BACKOFF_SECONDS: tuple[float, ...] = (60.0, 120.0, 300.0, 600.0, 1800.0)
 RESUME_GIVE_UP_SECONDS = 24 * 3600.0
+# How long Stop waits for a Watch run to end by itself before ending it outright.
+STOP_GRACE_SECONDS = 5.0
 
 
 class RunRequest(BaseModel):
@@ -107,6 +109,7 @@ class WatchJobRunner:
         self._job: Optional[WatchJob] = None
         self._threads: list[threading.Thread] = []
         self._closing = False
+        self.stop_grace_seconds = STOP_GRACE_SECONDS
 
     def current(self) -> Optional[WatchJob]:
         with self._lock:
@@ -239,8 +242,24 @@ class WatchJobRunner:
                 return None
             job._cancel_requested = True
             # Watch slices are resumable: progress so far stays saved and the next run continues.
-            job._process.terminate()
+            process = job._process
+            process.terminate()
+            # A run deep in native model code, or paging in from swap, can sit on a polite stop
+            # for a long time. Stop means stop, so end it outright if it's still going shortly.
+            threading.Thread(
+                target=self._kill_if_still_running, args=(process,),
+                name=f"egemma2-watch-stop-{job.id}", daemon=True,
+            ).start()
             return job
+
+    def _kill_if_still_running(self, process: subprocess.Popen) -> None:
+        try:
+            process.wait(timeout=self.stop_grace_seconds)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except OSError:
+                pass
 
     def close(self, timeout: float = 10.0) -> None:
         with self._lock:
@@ -261,12 +280,13 @@ def _index_info(db_path: Path) -> dict[str, Any]:
 
     with StoreV2(db_path) as store:
         stats = store.stats()
+        files = int(store._conn.execute(f"SELECT COUNT(*) FROM files WHERE {watch_settings.REAL_FILES}").fetchone()[0])
     return {
         "db_path": str(db_path),
         "exists": True,
         "model_id": stats["model_id"],
         "dim": stats["dim"],
-        "files": stats["files"],
+        "files": files,
         "chunks": stats["chunks"],
         "vectors": stats["vectors"],
     }
@@ -282,17 +302,35 @@ def _folder_counts(db_path: Path, folders: tuple[Path, ...]) -> list[dict[str, A
 
         with sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=5.0) as conn:
             try:
-                rows = conn.execute("SELECT path FROM files").fetchall()
+                rows = conn.execute(f"SELECT path FROM files WHERE {watch_settings.REAL_FILES}").fetchall()
             except sqlite3.OperationalError:
                 rows = []
         for (path,) in rows:
             for key, prefix in prefixes.items():
                 if _is_under_prefix(path, prefix):
                     counts[key] += 1
+    from .fs_guards import categories_reached
+
     return [
-        {"path": str(folder), "exists": folder.is_dir(), "files_indexed": counts[str(folder)]}
+        {
+            "path": str(folder),
+            "exists": folder.is_dir(),
+            "files_indexed": counts[str(folder)],
+            # The System files / Apps categories this folder runs into, so the app can offer
+            # those switches next to the folder instead of as if it indexed the whole disk.
+            "reaches": sorted(categories_reached(folder)),
+        }
         for folder in folders
     ]
+
+
+def _left_out(job: Any, report: Optional[dict[str, Any]]) -> dict[str, int]:
+    """What the newest run or preview skipped per System files / Apps category."""
+    from .fs_guards import left_out_counts
+
+    if job is not None and job.state == "finished" and isinstance(job.result, dict):
+        return left_out_counts(job.result.get("discovery_skips"))
+    return left_out_counts(((report or {}).get("stats") or {}).get("discovery_skips"))
 
 
 def build_watch_router(
@@ -408,6 +446,7 @@ def build_watch_router(
             "rules": watch_settings.rule_entries(config.folders, config.allow, config.deny),
             "index": _index_info(db),
             "folders": _folder_counts(db, config.folders),
+            "left_out": _left_out(job, report),
             "last_run": report,
             "job": job.to_dict() if job else None,
             "catch_up": catch_up_progress(report),

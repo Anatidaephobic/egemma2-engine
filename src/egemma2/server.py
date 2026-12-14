@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,6 +26,12 @@ from .engine import (
 )
 from .store_v2 import DEFAULT_DB_V2_PATH
 from .watch_v2 import InteractiveGPUGate, default_interactive_lock_path
+
+# Per-request timings, filled in by `embed_query` (which runs in a worker thread with a copy of
+# the request's context, so it records into the shared dict rather than setting the variable).
+_REQUEST_TIMINGS: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
+    "egemma2_request_timings", default=None,
+)
 
 DEFAULT_WATCH_STATE_DIR = Path.home() / ".local" / "share" / "egemma2" / "watch_state"
 # Host names a local client uses. Anything else is refused, so a web page can't reach the
@@ -231,6 +239,40 @@ def create_app(
             return JSONResponse(status_code=403, content={"detail": "Requests from web pages are not accepted."})
         return await call_next(request)
 
+    @app.middleware("http")
+    async def log_timings(request: Request, call_next: Any) -> Any:
+        # One line per search, and one per Watch start or stop with the app that asked, so a
+        # slow search or an update nobody expected can be traced from the server log.
+        path = request.url.path
+        searching = path.startswith("/v1/search")
+        watch_call = request.method == "POST" and path.startswith("/v1/watch/run")
+        if not (searching or watch_call):
+            return await call_next(request)
+        timings: dict[str, Any] = {}
+        token = _REQUEST_TIMINGS.set(timings)
+        started = time.perf_counter()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            _REQUEST_TIMINGS.reset(token)
+            total_ms = (time.perf_counter() - started) * 1000
+            stamp = time.strftime("%H:%M:%S")
+            if searching:
+                parts = [f"{path.removeprefix('/v1/')} {total_ms:.0f} ms"]
+                if "embed_ms" in timings:
+                    parts.append(f"query {timings['embed_ms']:.0f} ms")
+                    if timings.get("loaded_model"):
+                        parts.append("loaded the model first")
+                parts.append(str(status))
+                print(f"[{stamp}] " + " · ".join(parts), file=sys.stderr, flush=True)
+            else:
+                agent = (request.headers.get("user-agent") or "unknown app")[:80]
+                action = "stop update" if path.endswith("/cancel") else "start update"
+                print(f"[{stamp}] {action} from {agent} · {status}", file=sys.stderr, flush=True)
+
     def embed_query(
         text: Optional[str], *, image: Optional[str] = None, audio: Optional[str] = None,
         video: Optional[str] = None, model_id: Optional[str], dim: Optional[int],
@@ -244,14 +286,22 @@ def create_app(
                 detail=f"The index was built with {model_id}, but this server runs {engine.model_id}. "
                 f"Start it with `egemma2 serve --model {model_id}`.",
             )
-        with gate.interactive():
-            if not (image or audio or video):
-                return engine.embed_texts([text or ""], task="SearchQuery", dim=dim)[0]
-            item = MultimodalItem(
-                text=text, images=[image] if image else [], audio=[audio] if audio else [],
-                videos=[video] if video else [], task="SearchQuery" if text else None,
-            )
-            return engine.embed_items([item], dim=dim)[0]
+        timings = _REQUEST_TIMINGS.get()
+        started = time.perf_counter()
+        was_loaded = bool(getattr(engine, "is_loaded", True))
+        try:
+            with gate.interactive():
+                if not (image or audio or video):
+                    return engine.embed_texts([text or ""], task="SearchQuery", dim=dim)[0]
+                item = MultimodalItem(
+                    text=text, images=[image] if image else [], audio=[audio] if audio else [],
+                    videos=[video] if video else [], task="SearchQuery" if text else None,
+                )
+                return engine.embed_items([item], dim=dim)[0]
+        finally:
+            if timings is not None:
+                timings["embed_ms"] = timings.get("embed_ms", 0.0) + (time.perf_counter() - started) * 1000
+                timings["loaded_model"] = timings.get("loaded_model", False) or not was_loaded
 
     app.include_router(build_library_router(
         db_path=lambda: app.state.db_path,
