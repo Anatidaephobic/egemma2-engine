@@ -27,7 +27,10 @@ stops when you quit the app from the menu bar icon. Its log is in the app's data
 
 ## Run it
 
-You need Rust (stable, from <https://rustup.rs>) and egemma2 installed.
+You need rustup (<https://rustup.rs>) and egemma2 installed. GPUI needs Rust 1.100 or newer, so
+`launcher/rust-toolchain.toml` pins 1.100: the first build here downloads it for this folder only,
+and your default toolchain stays as it is. If your rustup is too old to do that by itself, run
+`rustup toolchain install 1.100` once.
 
 ```sh
 cd launcher
