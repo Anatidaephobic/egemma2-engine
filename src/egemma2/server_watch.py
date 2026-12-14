@@ -29,6 +29,8 @@ _STDERR_TAIL_CHARS = 4000
 # tries again after these waits, then every 30 minutes, for up to a day.
 RESUME_BACKOFF_SECONDS: tuple[float, ...] = (60.0, 120.0, 300.0, 600.0, 1800.0)
 RESUME_GIVE_UP_SECONDS = 24 * 3600.0
+# How long Stop waits for a Watch run to end by itself before ending it outright.
+STOP_GRACE_SECONDS = 5.0
 
 
 class RunRequest(BaseModel):
@@ -107,6 +109,7 @@ class WatchJobRunner:
         self._job: Optional[WatchJob] = None
         self._threads: list[threading.Thread] = []
         self._closing = False
+        self.stop_grace_seconds = STOP_GRACE_SECONDS
 
     def current(self) -> Optional[WatchJob]:
         with self._lock:
@@ -239,8 +242,24 @@ class WatchJobRunner:
                 return None
             job._cancel_requested = True
             # Watch slices are resumable: progress so far stays saved and the next run continues.
-            job._process.terminate()
+            process = job._process
+            process.terminate()
+            # A run deep in native model code, or paging in from swap, can sit on a polite stop
+            # for a long time. Stop means stop, so end it outright if it's still going shortly.
+            threading.Thread(
+                target=self._kill_if_still_running, args=(process,),
+                name=f"egemma2-watch-stop-{job.id}", daemon=True,
+            ).start()
             return job
+
+    def _kill_if_still_running(self, process: subprocess.Popen) -> None:
+        try:
+            process.wait(timeout=self.stop_grace_seconds)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except OSError:
+                pass
 
     def close(self, timeout: float = 10.0) -> None:
         with self._lock:

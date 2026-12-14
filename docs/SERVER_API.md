@@ -245,7 +245,8 @@ their first 8 MB are indexed.
   model the index was built with. `409` if a run is already going (from the server, or a real run from
   anywhere else).
 - `GET /v1/watch/run` → `{job}` or `{job: null}`.
-- `POST /v1/watch/run/cancel` → stops the server's run, or the wait before its next try; `404` if none.
+- `POST /v1/watch/run/cancel` → stops the server's run, or the wait before its next try; `404` if none. The
+  run is asked to stop and, if it is still going 5 seconds later, ended outright. Progress so far stays saved.
 
 `job`: `{id, dry_run, state, started_at, finished_at, exit_code, result, error, stderr_tail, attempts,
 will_resume, resume_at, waiting_reason, gave_up}`, with `state` `running`, `waiting`, `finished`, `failed` or
@@ -262,3 +263,9 @@ its time cap, or because the computer stayed busy until then, does not wait: the
 where it left off. The wait ends when the server stops. For a dry run, `result` is the plan
 (`{dry_run: true, roots, scope, …, files: […]}`) and nothing is embedded. For a real run, `result` is the
 run's stats. Poll `GET /v1/watch/run` every second or two while `state` is `running`.
+
+Searches go first. A running Watch pauses between batches while a search is being answered and for 4 seconds
+after the last one (at most 20 seconds per pause), so someone typing a few searches in a row isn't slowed by it.
+The server writes one line per search to stderr with its time (`[14:02:11] search 312 ms · query 290 ms · 200`,
+plus `loaded the model first` when it had to), and one line per start or stop of a run naming the client's
+`User-Agent`.

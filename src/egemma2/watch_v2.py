@@ -101,6 +101,7 @@ class InteractiveGPUGate:
         self._lock_path = lock_path
         self._fd: int | None = None
         self._close_fd: finalize | None = None
+        self._last_activity: float | None = None
 
     def _open_lock(self, *, create: bool) -> int | None:
         # Called with the condition held. Never unlink the rendezvous inode.
@@ -140,6 +141,34 @@ class InteractiveGPUGate:
                 pass
             self._close_lock()
 
+    def _mark_activity(self) -> None:
+        # Called with the condition held. The lock file's mtime tells a Watch run in another
+        # process that someone searched a moment ago, so it can let a burst of searches go first.
+        self._last_activity = time.monotonic()
+        if self._lock_path is not None:
+            try:
+                os.utime(self._lock_path)
+            except (OSError, ValueError, NotImplementedError):
+                pass
+
+    def recently_active(self, linger: float) -> bool:
+        """True while interactive work ended less than `linger` seconds ago, here or in another process."""
+        if linger <= 0.0:
+            return False
+        last = self._last_activity
+        if last is not None and time.monotonic() - last < linger:
+            return True
+        if self._lock_path is None:
+            return False
+        try:
+            st = os.stat(self._lock_path, follow_symlinks=False)
+        except (OSError, ValueError):
+            return False
+        if not stat.S_ISREG(st.st_mode) or not _fsio.owned_by_current_user(st):
+            return False
+        age = time.time() - st.st_mtime
+        return 0.0 <= age < linger
+
     @property
     def in_flight(self) -> int:
         with self._cond:
@@ -159,17 +188,23 @@ class InteractiveGPUGate:
                 except OSError:
                     pass  # Interactive work must not wait or fail at the priority gate.
             self._in_flight_interactive += 1
+            self._mark_activity()
         try:
             yield
         finally:
             with self._cond:
                 self._in_flight_interactive -= 1
+                self._mark_activity()
                 if self._in_flight_interactive == 0:
                     self._unlock()
                     self._cond.notify_all()
 
-    def yield_if_busy(self, timeout: float = 0.25) -> bool:
-        """Wait up to `timeout` seconds while interactive work is active; return True if yielded."""
+    def yield_if_busy(self, timeout: float = 0.25, *, linger: float = 0.0) -> bool:
+        """Wait up to `timeout` seconds while interactive work is active; return True if yielded.
+
+        With `linger`, also wait while interactive work ended less than `linger` seconds ago, so
+        background work stays out of the way between the searches of someone still typing.
+        """
         deadline = time.monotonic() + max(0.0, float(timeout))
         yielded = False
         try:
@@ -182,20 +217,25 @@ class InteractiveGPUGate:
                             return yielded
                         self._cond.wait(timeout=remaining)
                     if (fd := self._open_lock(create=False)) is None:
-                        return yielded
-                    try:
-                        _fsio.lock_exclusive(fd)
-                    except BlockingIOError:
+                        if not self.recently_active(linger):
+                            return yielded
                         yielded = True
-                    except OSError:
-                        return yielded
                     else:
-                        self._unlock()
-                        return yielded
+                        try:
+                            _fsio.lock_exclusive(fd)
+                        except BlockingIOError:
+                            yielded = True
+                        except OSError:
+                            return yielded
+                        else:
+                            self._unlock()
+                            if not self.recently_active(linger):
+                                return yielded
+                            yielded = True
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     return yielded
-                time.sleep(min(0.025, remaining))
+                time.sleep(min(0.05 if linger > 0.0 else 0.025, remaining))
         finally:
             with self._cond:
                 if self._in_flight_interactive == 0:
@@ -366,7 +406,10 @@ class WatchConfig:
     extraction_slow_seconds: float = 10.0
     extraction_timeout_seconds: float = 45.0
     hid_micro_sleep_seconds: float = 0.05
-    gpu_yield_timeout: float = 0.25
+    # A search waits for the batch in flight, then Watch stays paused while searches keep coming
+    # and for `interactive_linger` seconds after the last one, up to `gpu_yield_timeout` per pause.
+    gpu_yield_timeout: float = 20.0
+    interactive_linger: float = 4.0
     headroom_bytes: int = 512 * 1024 * 1024
     working_floor_bytes: int = 256 * 1024 * 1024
 
@@ -1019,7 +1062,7 @@ def run_watch_slice(
         return phase_deadline is not None and clock() >= phase_deadline
 
     def _yield_gpu() -> None:
-        if gate.yield_if_busy(config.gpu_yield_timeout):
+        if gate.yield_if_busy(config.gpu_yield_timeout, linger=config.interactive_linger):
             stats.yields_to_interactive += 1
 
     def _apply_caps(phase: str) -> None:

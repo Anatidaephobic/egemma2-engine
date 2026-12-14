@@ -5,6 +5,7 @@
 
 mod api;
 mod autostart;
+mod excerpt;
 mod hotkey;
 mod launcher;
 mod results;

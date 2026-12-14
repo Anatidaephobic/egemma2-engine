@@ -413,6 +413,8 @@ fn agent(timeout: Duration) -> ureq::Agent {
             .http_status_as_error(false)
             // Only ever talks to the local server; never route that through a proxy.
             .proxy(None)
+            // Names this app in the server's log, next to each update it starts.
+            .user_agent(concat!("egemma2-launcher/", env!("CARGO_PKG_VERSION")))
             .build(),
     )
 }

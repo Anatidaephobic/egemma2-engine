@@ -194,6 +194,41 @@ def test_interactive_gpu_gate_shares_one_lock_for_overlapping_requests(tmp_path)
         assert gate._fd is None and watcher._fd is None
 
 
+def test_watch_stays_paused_briefly_after_a_search_in_another_process(tmp_path):
+    path = tmp_path / "interactive.lock"
+    server, watcher = InteractiveGPUGate(path), InteractiveGPUGate(path)
+    with server.interactive():
+        pass
+    # Without a linger, a finished search leaves nothing to wait for.
+    t0 = time.monotonic()
+    assert watcher.yield_if_busy(1.0) is False
+    assert time.monotonic() - t0 < 0.1
+    # With one, Watch keeps out of the way until the searches stop for that long.
+    assert watcher.recently_active(0.4)
+    t0 = time.monotonic()
+    assert watcher.yield_if_busy(5.0, linger=0.4) is True
+    assert 0.2 <= time.monotonic() - t0 < 2.0
+    assert not watcher.recently_active(0.4)
+    # The wait is still bounded by its timeout while searches keep coming.
+    with server.interactive():
+        pass
+    t0 = time.monotonic()
+    assert watcher.yield_if_busy(0.1, linger=30.0) is True
+    assert time.monotonic() - t0 < 0.5
+
+
+def test_a_lock_file_left_from_long_ago_doesnt_pause_watch(tmp_path):
+    path = tmp_path / "interactive.lock"
+    with InteractiveGPUGate(path).interactive():
+        pass
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+    assert InteractiveGPUGate(path).yield_if_busy(1.0, linger=5.0) is False
+    future = time.time() + 3600
+    os.utime(path, (future, future))
+    assert InteractiveGPUGate(path).yield_if_busy(1.0, linger=5.0) is False
+
+
 def test_default_interactive_lock_path_ignores_blank_override(monkeypatch):
     monkeypatch.setenv("EGEMMA2_INTERACTIVE_LOCK", "   ")
     default_path = watch_v2.default_interactive_lock_path()

@@ -320,6 +320,39 @@ pub fn term_ranges(text: &str, terms: &[String]) -> Vec<std::ops::Range<usize>> 
     merged
 }
 
+/// Width and height of a JPEG from its header, or None.
+pub fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut i = 2;
+    while i + 4 <= bytes.len() {
+        if bytes[i] != 0xFF {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+        // Start-of-frame markers carry the size; C4, C8 and CC are other tables.
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let h = u16::from_be_bytes([*bytes.get(i + 5)?, *bytes.get(i + 6)?]) as u32;
+            let w = u16::from_be_bytes([*bytes.get(i + 7)?, *bytes.get(i + 8)?]) as u32;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// A picture so long or so wide that fitting all of it would leave a sliver.
+pub fn extreme_shape((w, h): (u32, u32)) -> bool {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    w / h > 4.0 || h / w > 4.0
+}
+
 /// A preview cut to `max` characters on a character boundary, whitespace tidied.
 pub fn clip_preview(text: &str, max: usize) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -567,6 +600,17 @@ mod tests {
         assert_eq!(thousands(12), "12");
         assert_eq!(clip_preview("a  b\n c", 10), "a b c");
         assert_eq!(clip_preview("abcdefghij", 4), "abcd …");
+    }
+
+    #[test]
+    fn reads_jpeg_sizes() {
+        // SOI, an APP0 segment, then SOF0 with height 300 and width 200.
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00];
+        bytes.extend([0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0x2C, 0x00, 0xC8, 0x03]);
+        assert_eq!(jpeg_size(&bytes), Some((200, 300)));
+        assert_eq!(jpeg_size(b"not a jpeg"), None);
+        assert!(extreme_shape((100, 500)) && extreme_shape((900, 100)));
+        assert!(!extreme_shape((400, 300)) && !extreme_shape((100, 350)));
     }
 
     #[test]

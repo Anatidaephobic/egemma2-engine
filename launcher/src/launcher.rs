@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use crate::api::{ApiError, Hit, SearchRequest, SimilarRequest};
+use crate::excerpt::{self, Excerpt};
 use crate::results::{self, Filter, Row, WatchTone};
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -124,6 +125,10 @@ pub struct Launcher {
     search_seq: u64,
     search_task: Option<Task<()>>,
     thumbs: HashMap<(String, u32), Thumb>,
+    /// Width and height of each loaded picture, by thumbnail address.
+    thumb_sizes: HashMap<String, (u32, u32)>,
+    /// Lines read from text and code files for the preview. None: not readable text.
+    excerpts: HashMap<(String, i64), Option<Excerpt>>,
     scroll: ScrollHandle,
     show_actions: bool,
     notice: Option<String>,
@@ -169,6 +174,8 @@ impl Launcher {
             search_seq: 0,
             search_task: None,
             thumbs: HashMap::new(),
+            thumb_sizes: HashMap::new(),
+            excerpts: HashMap::new(),
             scroll: ScrollHandle::new(),
             show_actions: false,
             notice: None,
@@ -241,6 +248,8 @@ impl Launcher {
     /// Searches for what's in the field (and the picture, if any) under the current chip.
     fn search_now(&mut self, cx: &mut Context<Self>) {
         self.search_seq += 1;
+        // Files may have changed since they were last read.
+        self.excerpts.clear();
         let seq = self.search_seq;
         if !self.has_query(cx) {
             self.all_hits.clear();
@@ -621,7 +630,12 @@ impl Launcher {
                 let result = fetch.await;
                 let _ = this.update(cx, |this, cx| {
                     let thumb = match result {
-                        Ok(bytes) => Thumb::Ready(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes))),
+                        Ok(bytes) => {
+                            if let Some(size) = results::jpeg_size(&bytes) {
+                                this.thumb_sizes.insert(key.0.clone(), size);
+                            }
+                            Thumb::Ready(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)))
+                        }
                         Err(err) => {
                             log::debug!("thumbnail {}: {err}", key.0);
                             Thumb::Failed
@@ -633,6 +647,7 @@ impl Launcher {
             })
             .detach();
         }
+        self.load_excerpt(cx);
         // Don't let the cache grow without end over a long session.
         if self.thumbs.len() > 600 {
             self.thumbs.retain(|_, t| !matches!(t, Thumb::Failed));
@@ -640,6 +655,33 @@ impl Launcher {
                 self.thumbs.clear();
             }
         }
+    }
+
+    fn load_excerpt(&mut self, cx: &mut Context<Self>) {
+        let Some(hit) = self.selected_hit().cloned() else { return };
+        if !excerpt::readable(&hit) {
+            return;
+        }
+        let key = (hit.file_path.clone(), hit.chunk_index.unwrap_or(0));
+        if self.excerpts.contains_key(&key) {
+            return;
+        }
+        if self.excerpts.len() > 200 {
+            self.excerpts.clear();
+        }
+        let read = cx.background_executor().spawn(async move { excerpt::read(&hit) });
+        cx.spawn(async move |this, cx| {
+            let excerpt = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.excerpts.insert(key, excerpt);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn excerpt(&self, hit: &Hit) -> Option<&Excerpt> {
+        self.excerpts.get(&(hit.file_path.clone(), hit.chunk_index.unwrap_or(0)))?.as_ref()
     }
 
     fn thumb(&self, hit: &Hit, size: u32) -> Option<Arc<Image>> {
@@ -1110,41 +1152,11 @@ impl Launcher {
     }
 
     fn render_preview(&self, theme: &Theme, _cx: &mut Context<Self>) -> impl IntoElement {
-        let pane = div().id("preview").flex_1().min_w_0().h_full().overflow_y_scroll().p(px(18.)).flex().flex_col().gap(px(12.));
+        let pane = div().id("preview").flex_1().min_w_0().h_full().p(px(18.)).flex().flex_col().gap(px(12.));
         let Some(hit) = self.selected_hit() else {
             return pane;
         };
         let home = results::home_dir();
-        let big: AnyElement = match self.thumb(hit, PREVIEW_THUMB) {
-            Some(image) => div()
-                .w_full()
-                .h(px(190.))
-                .flex_none()
-                .rounded(px(8.))
-                .overflow_hidden()
-                .bg(theme.panel)
-                .child(img(image).size_full().object_fit(ObjectFit::Contain))
-                .into_any_element(),
-            None => {
-                let color = theme.kind_color(results::badge_kind(hit));
-                div()
-                    .w_full()
-                    .h(px(hit.thumbnail_url.as_ref().map_or(92., |_| 190.)))
-                    .flex_none()
-                    .rounded(px(8.))
-                    .bg(color.opacity(0.10))
-                    .border_1()
-                    .border_color(color.opacity(0.25))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color)
-                    .child(results::badge_text(hit).to_uppercase())
-                    .into_any_element()
-            }
-        };
         let strength = if hit.weak { ("loose match", theme.yellow) } else { ("close match", theme.green) };
         let mut meta: Vec<(String, AnyElement)> = vec![(
             "Match".into(),
@@ -1176,39 +1188,138 @@ impl Launcher {
                 div().text_color(theme.yellow).child("This file isn't there any more.").into_any_element(),
             ));
         }
-        let preview_text = results::clip_preview(&hit.preview, 700);
-        let highlights = results::term_ranges(&preview_text, &hit.matched_terms)
-            .into_iter()
-            .map(|r| (r, HighlightStyle { background_color: Some(theme.highlight), ..Default::default() }));
-        pane.child(big)
+        let meta = div().flex().flex_none().flex_col().gap(px(5.)).children(meta.into_iter().map(|(label, value)| {
+            div()
+                .flex()
+                .gap(px(10.))
+                .text_size(px(12.))
+                .child(div().w(px(76.)).flex_none().text_color(theme.faint).child(label))
+                .child(div().flex_1().min_w_0().text_color(theme.muted).child(value))
+        }));
+        let has_picture = hit.thumbnail_url.is_some();
+        let title = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            // A small badge says what kind of file it is; the big picture area is only for pictures.
+            .when(!has_picture, |t| t.child(self.render_badge(theme, hit, px(30.), LIST_THUMB)))
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .flex_col()
                     .gap(px(2.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(hit.file_name.clone()))
-                    .child(div().text_size(px(12.)).text_color(theme.faint).child(results::shorten_path(&hit.file_path, &home))),
-            )
-            .child(div().flex().flex_col().gap(px(5.)).children(meta.into_iter().map(|(label, value)| {
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .text_size(px(12.))
-                    .child(div().w(px(76.)).flex_none().text_color(theme.faint).child(label))
-                    .child(div().flex_1().min_w_0().text_color(theme.muted).child(value))
-            })))
-            .when(!preview_text.is_empty(), |p| {
-                p.child(
-                    div()
-                        .p(px(10.))
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(hit.file_name.clone()))
+                    .child(div().text_size(px(12.)).text_color(theme.faint).truncate().child(results::shorten_path(&hit.file_path, &home))),
+            );
+
+        if has_picture {
+            // The whole picture, as big as the pane allows, bound by whichever side runs out first.
+            // Only a very long or very wide one is cropped, around its middle.
+            let picture = match self.thumb(hit, PREVIEW_THUMB) {
+                Some(image) => {
+                    let extreme = hit
+                        .thumbnail_url
+                        .as_ref()
+                        .and_then(|u| self.thumb_sizes.get(u))
+                        .is_some_and(|size| results::extreme_shape(*size));
+                    let fit = if extreme { ObjectFit::Cover } else { ObjectFit::Contain };
+                    img(image).absolute().top_0().left_0().size_full().object_fit(fit).into_any_element()
+                }
+                None => div().into_any_element(),
+            };
+            let caption = results::clip_preview(&hit.preview, 240);
+            let show_caption = !caption.is_empty() && caption != hit.file_name;
+            return pane
+                .child(div().relative().flex_1().min_h(px(120.)).w_full().rounded(px(8.)).overflow_hidden().child(picture))
+                .child(title)
+                .child(meta)
+                .when(show_caption, |p| {
+                    p.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(theme.muted)
+                            .child(caption),
+                    )
+                });
+        }
+
+        let body: AnyElement = if let Some(excerpt) = self.excerpt(hit) {
+            self.render_excerpt(theme, hit, excerpt)
+        } else if excerpt::readable(hit) && hit.exists && !self.excerpts.contains_key(&(hit.file_path.clone(), hit.chunk_index.unwrap_or(0))) {
+            div().text_size(px(12.)).text_color(theme.faint).child("Reading the file…").into_any_element()
+        } else {
+            let preview_text = results::clip_preview(&hit.preview, 2000);
+            let highlights = results::term_ranges(&preview_text, &hit.matched_terms)
+                .into_iter()
+                .map(|r| (r, HighlightStyle { background_color: Some(theme.highlight), ..Default::default() }));
+            div()
+                .when(!preview_text.is_empty(), |d| {
+                    d.p(px(10.))
                         .rounded(px(8.))
                         .bg(theme.panel)
                         .text_size(px(12.5))
                         .line_height(px(18.))
                         .text_color(theme.text)
-                        .child(StyledText::new(preview_text).with_highlights(highlights)),
+                        .child(StyledText::new(preview_text).with_highlights(highlights))
+                })
+                .into_any_element()
+        };
+        pane.child(title).child(meta).child(
+            div().id("preview-body").flex_1().min_h_0().overflow_y_scroll().child(body),
+        )
+    }
+
+    /// The lines read from a text or code file, with the matched lines marked.
+    fn render_excerpt(&self, theme: &Theme, hit: &Hit, excerpt: &Excerpt) -> AnyElement {
+        let mono = if cfg!(target_os = "macos") {
+            "Menlo"
+        } else if cfg!(windows) {
+            "Consolas"
+        } else {
+            "DejaVu Sans Mono"
+        };
+        let digits = excerpt.lines.last().map_or(1, |(n, _)| n.to_string().len()).max(2);
+        let number_width = px(8. + 7.5 * digits as f32);
+        let lines = excerpt.lines.iter().map(|(number, text)| {
+            let hit_line = excerpt.is_hit_line(*number);
+            let shown: SharedString = if text.is_empty() { " ".into() } else { text.clone().into() };
+            let highlights: Vec<_> = results::term_ranges(&shown, &hit.matched_terms)
+                .into_iter()
+                .map(|r| (r, HighlightStyle { background_color: Some(theme.highlight), ..Default::default() }))
+                .collect();
+            div()
+                .flex()
+                .gap(px(8.))
+                .px(px(6.))
+                .when(hit_line, |d| d.bg(theme.accent_bg))
+                .child(
+                    div()
+                        .w(number_width)
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .text_color(if hit_line { theme.accent } else { theme.faint })
+                        .child(number.to_string()),
                 )
+                .child(div().flex_1().min_w_0().text_color(theme.text).child(StyledText::new(shown).with_highlights(highlights)))
+        });
+        div()
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(theme.panel)
+            .text_size(px(if excerpt.code { 12. } else { 12.5 }))
+            .line_height(px(18.))
+            .when(excerpt.code, |d| d.font_family(mono))
+            .children(lines)
+            .when(excerpt.more_after, |d| {
+                d.child(div().px(px(6.)).pt(px(4.)).text_color(theme.faint).child("…"))
             })
+            .into_any_element()
     }
 
     fn render_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

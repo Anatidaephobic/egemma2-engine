@@ -437,12 +437,75 @@ fn setting_row(label: &str, hint: Option<&str>, control: impl IntoElement, theme
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .flex_col()
-                .gap(px(2.))
+                .items_center()
+                .gap(px(6.))
                 .child(label.to_string())
-                .when_some(hint, |d, hint| d.child(div().text_size(px(12.)).text_color(theme.faint).child(hint.to_string()))),
+                .when_some(hint, |d, hint| d.child(tip(label, hint, theme))),
         )
         .child(div().flex_none().child(control))
+}
+
+/// A section heading with its explanation behind a "?".
+fn section_with_tip(title: &str, explanation: &str, theme: &Theme) -> gpui::Div {
+    div().flex().flex_col().gap(px(8.)).pt(px(18.)).child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.faint).child(title.to_uppercase()))
+            .child(tip(title, explanation, theme)),
+    )
+}
+
+/// A small "?" that shows `text` when the pointer rests on it.
+fn tip(key: &str, text: &str, theme: &Theme) -> impl IntoElement {
+    let text: SharedString = text.to_string().into();
+    let colors = theme.clone();
+    div()
+        .id(SharedString::from(format!("tip-{key}")))
+        .flex_none()
+        .size(px(16.))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.faint)
+        .hover(|s| s.text_color(theme.text).border_color(theme.muted))
+        .child("?")
+        .tooltip(move |_, cx| cx.new(|_| Tip { text: text.clone(), theme: colors.clone() }).into())
+}
+
+struct Tip {
+    text: SharedString,
+    theme: Theme,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        div()
+            .pl(px(8.))
+            .pt(px(8.))
+            .child(
+                div()
+                    .max_w(px(280.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.panel)
+                    .shadow_md()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(theme.text)
+                    .child(self.text.clone()),
+            )
+    }
 }
 
 fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
@@ -702,10 +765,11 @@ impl SettingsView {
             .map(|p| ("Always".to_string(), p.clone()))
             .chain(config.deny.iter().map(|p| ("Never".to_string(), p.clone())))
             .collect();
-        let rules = section("Exceptions", theme)
-            .child(div().text_size(px(12.)).text_color(theme.faint).child(
-                "Always search a folder that's normally left out, or never search one inside a folder you added. The more specific folder wins.",
-            ))
+        let rules = section_with_tip(
+            "Exceptions",
+            "Always search a folder that's normally left out, or never search one inside a folder you added. The more specific folder wins.",
+            theme,
+        )
             .children(rule_rows.into_iter().enumerate().map(|(i, (flag, path))| {
                 let note = match rule_status(&path).as_deref() {
                     Some("outside_roots") => Some("not inside a folder you added"),
@@ -769,9 +833,7 @@ impl SettingsView {
 
         let left_out = left_out_rows(&status.folders, &config.include, &status.left_out, &home);
         let skipped = (!left_out.is_empty()).then(|| {
-            let mut section = section("Left out of your folders", theme).child(
-                div().text_size(px(12.)).text_color(theme.faint).child(LEFT_OUT_NOTE),
-            );
+            let mut section = section_with_tip("Left out of your folders", LEFT_OUT_NOTE, theme);
             for row in left_out {
                 let key = row.key;
                 let on = row.on;
@@ -788,7 +850,7 @@ impl SettingsView {
 
         let minutes = config.max_minutes;
         let on_battery = config.on_battery;
-        let schedule = section("Updates", theme)
+        let schedule = section_with_tip("Updates", BACKGROUND_NOTE, theme)
             .child(setting_row(
                 "Stop each update after",
                 Some("A long update pauses here and picks up next time."),
@@ -810,9 +872,6 @@ impl SettingsView {
                 None,
                 toggle("battery", on_battery, theme).on_click(cx.listener(move |this, _, _, cx| this.save_config(move |c| c.on_battery = !on_battery, cx))),
                 theme,
-            ))
-            .child(div().text_size(px(12.)).text_color(theme.faint).child(
-                BACKGROUND_NOTE,
             ));
 
         let summary = AppState::entity(cx).read(cx).watch.clone();
