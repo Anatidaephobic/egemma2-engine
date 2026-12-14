@@ -53,6 +53,10 @@ def _now_iso(ts: Optional[float] = None) -> str:
     return datetime.fromtimestamp(time.time() if ts is None else ts, tz=timezone.utc).isoformat(timespec="seconds")
 
 
+def _iso_in(seconds: float) -> str:
+    return _now_iso(time.time() + seconds)
+
+
 def _parse_iso(value: Any) -> Optional[float]:
     if not isinstance(value, str):
         return None
@@ -95,6 +99,12 @@ class SavedWatchConfig:
     scope: str = "personal"
     max_minutes: float = 10.0
     on_battery: bool = False
+    # "low": Watch runs at low process priority and keeps going while other apps are busy (they come
+    # first). "normal": normal priority, pausing while other programs keep the CPU nearly full.
+    priority: str = "low"
+    # Extra runs while a first index has a backlog: "overnight" (default), "idle" or "off".
+    catch_up: str = "overnight"
+    overnight_hours: tuple[int, int] = (1, 7)  # Local hours [start, end), may wrap past midnight.
 
     @classmethod
     def default(cls) -> "SavedWatchConfig":
@@ -104,7 +114,8 @@ class SavedWatchConfig:
     def from_dict(cls, data: Any) -> "SavedWatchConfig":
         if not isinstance(data, dict):
             raise ValueError("Watch settings must be a JSON object.")
-        known = {"version", "folders", "allow", "deny", "include", "scope", "max_minutes", "on_battery"}
+        known = {"version", "folders", "allow", "deny", "include", "scope", "max_minutes", "on_battery",
+                 "priority", "catch_up", "overnight_hours"}
         if unknown := sorted(set(data) - known):
             raise ValueError(f"Unknown Watch setting(s): {', '.join(unknown)}.")
         version = data.get("version", CONFIG_VERSION)
@@ -126,10 +137,26 @@ class SavedWatchConfig:
         if isinstance(max_minutes, bool) or not isinstance(max_minutes, (int, float)):
             raise ValueError("`max_minutes` must be a number.")
         if not math.isfinite(float(max_minutes)) or float(max_minutes) < 0:
+            # Zero means no time cap: the run goes until done and waits out busy-CPU pauses.
             raise ValueError("`max_minutes` must be zero (no cap) or a positive number.")
         on_battery = data.get("on_battery", False)
         if not isinstance(on_battery, bool):
             raise ValueError("`on_battery` must be true or false.")
+        from .catch_up import CATCH_UP_MODES
+        from .priority import PRIORITIES
+
+        priority = data.get("priority", "low")
+        if priority not in PRIORITIES:
+            raise ValueError(f"`priority` must be one of: {', '.join(PRIORITIES)}.")
+        catch_up = data.get("catch_up", "overnight")
+        if catch_up not in CATCH_UP_MODES:
+            raise ValueError(f"`catch_up` must be one of: {', '.join(CATCH_UP_MODES)}.")
+        hours = data.get("overnight_hours", [1, 7])
+        if (not isinstance(hours, (list, tuple)) or len(hours) != 2
+                or not all(isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 23 for h in hours)
+                or hours[0] == hours[1]):
+            raise ValueError("`overnight_hours` must be two different whole hours from 0 to 23, "
+                             "like [1, 7] for 01:00 to 07:00.")
         allow = _unique_paths(data.get("allow") or (), "allow")
         deny = _unique_paths(data.get("deny") or (), "deny")
         if clash := sorted({str(p) for p in allow} & {str(p) for p in deny}):
@@ -142,6 +169,9 @@ class SavedWatchConfig:
             scope=scope,
             max_minutes=float(max_minutes),
             on_battery=on_battery,
+            priority=priority,
+            catch_up=catch_up,
+            overnight_hours=(int(hours[0]), int(hours[1])),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -154,6 +184,9 @@ class SavedWatchConfig:
             "scope": self.scope,
             "max_minutes": self.max_minutes,
             "on_battery": self.on_battery,
+            "priority": self.priority,
+            "catch_up": self.catch_up,
+            "overnight_hours": list(self.overnight_hours),
         }
 
 
@@ -257,6 +290,11 @@ class RunReport:
     stats: Optional[dict[str, Any]] = None
     error: Optional[str] = None
     files_indexed: Optional[int] = None
+    files_indexed_at_start: Optional[int] = None
+    # Indexing speed in this run, for the catch-up estimate. Only for runs that added enough files.
+    files_per_minute: Optional[float] = None
+    catch_up: Optional[str] = None  # Why a catch-up run ran ("catching up overnight"), else None.
+    priority: Optional[str] = None
     version: int = REPORT_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -265,7 +303,8 @@ class RunReport:
 
 def start_report(
     db_path: Path, *, roots: Sequence[Path], scope: str, max_minutes: float,
-    config_path: Optional[Path] = None, trigger: Optional[str] = None,
+    config_path: Optional[Path] = None, trigger: Optional[str] = None, catch_up: Optional[str] = None,
+    priority: Optional[str] = None,
 ) -> RunReport:
     report = RunReport(
         state="running",
@@ -276,6 +315,9 @@ def start_report(
         db_path=str(db_path),
         config_path=str(config_path) if config_path else None,
         max_minutes=float(max_minutes),
+        files_indexed_at_start=_files_indexed(db_path),
+        catch_up=catch_up,
+        priority=priority,
     )
     _write_report(db_path, report)
     return report
@@ -309,6 +351,9 @@ def finish_report(
     report.stats = stats
     report.error = error
     report.files_indexed = _files_indexed(db_path)
+    added = (report.files_indexed or 0) - (report.files_indexed_at_start or 0)
+    if not error and added >= 20 and report.duration_seconds >= 60:
+        report.files_per_minute = round(added / (report.duration_seconds / 60.0), 1)
     _write_report(db_path, report)
     return report
 
@@ -353,6 +398,21 @@ def read_report(db_path: Path, *, now: Optional[float] = None) -> Optional[dict[
     return data
 
 
+def plain_hold_reason(reason: Any) -> str:
+    """Turn a Watch hold reason (`thermal=...,low_power=...`) into words for a person."""
+    text = str(reason or "")
+    if "another Watch" in text:
+        return "another Watch run is using the index"
+    fields = dict(part.split("=", 1) for part in text.split(",") if "=" in part)
+    if fields.get("low_power") == "True":
+        return "Low Power Mode is on"
+    if fields.get("on_battery") == "True":
+        return "the computer is on battery"
+    if fields.get("thermal_state") in {"serious", "critical"} or fields.get("thermal") in {"serious", "critical"}:
+        return "the computer is too hot"
+    return text or "the computer was busy"
+
+
 def report_problems(report: Optional[dict[str, Any]]) -> list[str]:
     """Plain-language problems in a report, for a status line or widget."""
     if not report:
@@ -365,7 +425,7 @@ def report_problems(report: Optional[dict[str, Any]]) -> list[str]:
         problems.append("The last run stopped before it could finish (the process ended early).")
     stats = report.get("stats") or {}
     if stats.get("held") and stats.get("hold_reason"):
-        problems.append(f"The last run waited: {stats['hold_reason']}.")
+        problems.append(f"The last run paused because {plain_hold_reason(stats['hold_reason'])}.")
     quarantined = int(stats.get("files_quarantined") or 0)
     if quarantined:
         names = [Path(path).name for path in (stats.get("quarantined_files") or [])[:3]]

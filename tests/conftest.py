@@ -38,3 +38,29 @@ def _audio_tools_present(monkeypatch):
     from egemma2 import watch_v2
 
     monkeypatch.setattr(watch_v2, "missing_audio_tools", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_priority_or_keep_awake(monkeypatch):
+    """CLI tests run `egemma2 watch` in the test process. Never lower its priority (that can't be undone)
+    or start caffeinate/systemd-inhibit; record what would have happened instead."""
+    from contextlib import contextmanager
+
+    from egemma2 import catch_up, priority
+
+    calls = {"lowered": 0, "keep_awake": 0}
+
+    def fake_lowerer(_platform):
+        def lower():
+            calls["lowered"] += 1
+            return "low priority (test)"
+        return lower
+
+    @contextmanager
+    def fake_keep_awake(reason="test"):
+        calls["keep_awake"] += 1
+        yield "keeping the computer awake (test)"
+
+    monkeypatch.setattr(priority, "_default_lowerer", fake_lowerer)
+    monkeypatch.setattr(catch_up, "keep_awake", fake_keep_awake)
+    return calls

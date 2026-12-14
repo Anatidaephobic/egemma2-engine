@@ -25,6 +25,10 @@ from pydantic import BaseModel
 from . import watch_settings
 
 _STDERR_TAIL_CHARS = 4000
+# A run that a safety hold stopped (battery, Low Power, heat, or another Watch run using the index)
+# tries again after these waits, then every 30 minutes, for up to a day.
+RESUME_BACKOFF_SECONDS: tuple[float, ...] = (60.0, 120.0, 300.0, 600.0, 1800.0)
+RESUME_GIVE_UP_SECONDS = 24 * 3600.0
 
 
 class RunRequest(BaseModel):
@@ -37,7 +41,9 @@ class WatchJob:
 
     id: str
     dry_run: bool
-    state: str  # "running", "finished", "failed" or "cancelled"
+    # "running", "waiting" (paused by a hold; tries again by itself at resume_at), "finished",
+    # "failed" or "cancelled".
+    state: str
     started_at: str
     command: list[str]
     finished_at: Optional[str] = None
@@ -45,8 +51,14 @@ class WatchJob:
     result: Optional[dict[str, Any]] = None
     error: Optional[str] = None
     stderr_tail: str = ""
+    attempts: int = 1
+    resume_at: Optional[str] = None
+    waiting_reason: Optional[str] = None
+    gave_up: bool = False
     _process: Optional[subprocess.Popen] = field(default=None, repr=False)
     _cancel_requested: bool = field(default=False, repr=False)
+    _first_hold: Optional[float] = field(default=None, repr=False)
+    _wake: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +71,11 @@ class WatchJob:
             "result": self.result,
             "error": self.error,
             "stderr_tail": self.stderr_tail,
+            "attempts": self.attempts,
+            "will_resume": self.state == "waiting",
+            "resume_at": self.resume_at,
+            "waiting_reason": self.waiting_reason,
+            "gave_up": self.gave_up,
         }
 
 
@@ -68,16 +85,28 @@ def _popen_flags() -> int:
 
 
 class WatchJobRunner:
-    """Runs one `egemma2 watch` child process at a time and keeps the last one's outcome."""
+    """Runs one `egemma2 watch` child process at a time and keeps the last one's outcome.
+
+    A run that ends because a hold stopped it (battery, Low Power, heat, or another Watch run
+    holding the index) waits and tries again by itself, with growing waits, until it gets through,
+    is cancelled, the server stops, or a day has passed. The child checks the holds itself before
+    loading anything, so a retry while the hold lasts ends at once and costs little.
+    """
 
     def __init__(
         self, env: Optional[dict[str, str]] = None, on_exit: Optional[Callable[[WatchJob, str], None]] = None,
+        *, backoff: tuple[float, ...] = RESUME_BACKOFF_SECONDS, give_up_after: float = RESUME_GIVE_UP_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._env = env
         self.on_exit = on_exit
+        self._backoff = tuple(backoff) or (60.0,)
+        self._give_up_after = give_up_after
+        self._clock = clock
         self._lock = threading.Lock()
         self._job: Optional[WatchJob] = None
         self._threads: list[threading.Thread] = []
+        self._closing = False
 
     def current(self) -> Optional[WatchJob]:
         with self._lock:
@@ -87,26 +116,56 @@ class WatchJobRunner:
         job = self.current()
         return job is not None and job.state == "running"
 
+    def is_waiting(self) -> bool:
+        job = self.current()
+        return job is not None and job.state == "waiting"
+
+    def _spawn(self, job: WatchJob) -> None:
+        # Called with the lock held.
+        env = dict(os.environ if self._env is None else self._env)
+        env["EGEMMA2_WATCH_TRIGGER"] = "server"
+        env.setdefault("PYTHONUTF8", "1")
+        job._process = subprocess.Popen(
+            job.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, creationflags=_popen_flags(),
+        )
+        thread = threading.Thread(target=self._wait, args=(job,), name=f"egemma2-watch-{job.id}", daemon=True)
+        self._threads.append(thread)
+        thread.start()
+
     def start(self, command: list[str], *, dry_run: bool) -> WatchJob:
         with self._lock:
+            if self._closing:
+                raise RuntimeError("The server is stopping.")
             if self._job is not None and self._job.state == "running":
                 raise RuntimeError("A Watch run started here is still going.")
-            env = dict(os.environ if self._env is None else self._env)
-            env["EGEMMA2_WATCH_TRIGGER"] = "server"
-            env.setdefault("PYTHONUTF8", "1")
+            if self._job is not None and self._job.state == "waiting":
+                if dry_run:
+                    raise RuntimeError("A Watch run started here is waiting to resume; cancel it first.")
+                self._job._wake.set()  # Run Now again means try now.
+                return self._job
             job = WatchJob(
                 id=uuid.uuid4().hex[:12], dry_run=dry_run, state="running",
                 started_at=watch_settings._now_iso(), command=list(command),
             )
-            job._process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=env, creationflags=_popen_flags(),
-            )
             self._job = job
-            thread = threading.Thread(target=self._wait, args=(job,), name=f"egemma2-watch-{job.id}", daemon=True)
-            self._threads.append(thread)
-            thread.start()
+            self._spawn(job)
             return job
+
+    def _resume_after(self, job: WatchJob, final: str) -> Optional[float]:
+        """Seconds to wait before trying again, or None when the run is over."""
+        if job.dry_run or final != "finished" or job._cancel_requested or self._closing:
+            return None
+        if not (job.result or {}).get("held"):
+            return None
+        now = self._clock()
+        if job._first_hold is None:
+            job._first_hold = now
+        if now - job._first_hold >= self._give_up_after:
+            job.gave_up = True
+            job.waiting_reason = watch_settings.plain_hold_reason((job.result or {}).get("hold_reason"))
+            return None
+        return self._backoff[min(job.attempts - 1, len(self._backoff) - 1)]
 
     def _wait(self, job: WatchJob) -> None:
         assert job._process is not None
@@ -132,20 +191,51 @@ class WatchJobRunner:
                 lines = [line.strip() for line in stderr.splitlines() if line.strip()]
                 job.error = lines[-1] if lines else f"Watch exited with code {job.exit_code}."
             job._process = None
+            delay = self._resume_after(job, final)
         if self.on_exit is not None:
             # Runs before the job reads as done, so a client that sees it done also sees the tidy-up.
             try:
                 self.on_exit(job, final)
             except Exception as exc:  # A status fix-up must never hide the job's own outcome.
                 print(f"Couldn't tidy up after the Watch run: {exc}", file=sys.stderr)
+        if delay is None:
+            with self._lock:
+                job.finished_at = watch_settings._now_iso()
+                job.resume_at = None
+                job.state = final
+            return
         with self._lock:
-            job.finished_at = watch_settings._now_iso()
-            job.state = final
+            job.waiting_reason = watch_settings.plain_hold_reason((result or {}).get("hold_reason"))
+            job.resume_at = watch_settings._iso_in(delay)
+            job._wake.clear()
+            job.state = "waiting"
+        job._wake.wait(delay)
+        with self._lock:
+            if job.state != "waiting":
+                return  # Cancelled while it waited.
+            if self._closing:
+                job.state, job.finished_at, job.resume_at = "cancelled", watch_settings._now_iso(), None
+                return
+            job.attempts += 1
+            job.resume_at = job.waiting_reason = None
+            job.exit_code = job.result = None
+            job.state = "running"
+            try:
+                self._spawn(job)
+            except OSError as exc:
+                job.state, job.error, job.finished_at = "failed", str(exc), watch_settings._now_iso()
 
     def cancel(self) -> Optional[WatchJob]:
         with self._lock:
             job = self._job
-            if job is None or job.state != "running" or job._process is None:
+            if job is None:
+                return None
+            if job.state == "waiting":
+                job._cancel_requested = True
+                job.state, job.finished_at, job.resume_at = "cancelled", watch_settings._now_iso(), None
+                job._wake.set()
+                return job
+            if job.state != "running" or job._process is None:
                 return None
             job._cancel_requested = True
             # Watch slices are resumable: progress so far stays saved and the next run continues.
@@ -153,6 +243,8 @@ class WatchJobRunner:
             return job
 
     def close(self, timeout: float = 10.0) -> None:
+        with self._lock:
+            self._closing = True
         self.cancel()
         deadline = time.monotonic() + timeout
         for thread in list(self._threads):
@@ -262,6 +354,24 @@ def build_watch_router(
             "rules": watch_settings.rule_entries(config.folders, config.allow, config.deny),
         }
 
+    def job_problems(job: Optional[WatchJob], problems: list[str]) -> list[str]:
+        if job is None or job.dry_run:
+            return problems
+        if job.state == "waiting":
+            # The report's own "paused because" line says the same thing less helpfully.
+            problems = [line for line in problems if not line.startswith("The last run paused because")]
+            problems.append(
+                f"Watch is waiting to resume because {job.waiting_reason}. "
+                f"It tries again by itself at {job.resume_at}."
+            )
+        elif job.state == "failed":
+            problems.append(f"The last run started here failed: {job.error}")
+        elif job.gave_up:
+            problems.append(
+                f"The run started here stopped trying after a day because {job.waiting_reason or 'it kept pausing'}."
+            )
+        return problems
+
     def running_now(report: Optional[dict[str, Any]]) -> bool:
         return runner.is_running() or bool(report and report.get("state") == "running")
 
@@ -320,8 +430,8 @@ def build_watch_router(
             "left_out": _left_out(job, report),
             "last_run": report,
             "job": job.to_dict() if job else None,
-            "problems": watch_settings.report_problems(report)
-            + ([f"The last run started here failed: {job.error}"] if job and job.state == "failed" else []),
+            "catch_up": catch_up_progress(report),
+            "problems": job_problems(job, watch_settings.report_problems(report)),
         }
 
     @router.get("/v1/watch/summary")
@@ -330,9 +440,7 @@ def build_watch_router(
         report = watch_settings.read_report(db)
         stats = (report or {}).get("stats") or {}
         job = runner.current()
-        problems = watch_settings.report_problems(report)
-        if job and job.state == "failed" and not job.dry_run:
-            problems.append(f"The last run started here failed: {job.error}")
+        problems = job_problems(job, watch_settings.report_problems(report))
         last_run = None
         if report:
             last_run = {
@@ -353,11 +461,39 @@ def build_watch_router(
                 "held": stats.get("held"),
                 "hold_reason": stats.get("hold_reason"),
             }
+        if running_now(report):
+            state = "running"
+        elif runner.is_waiting():
+            state = "waiting"
+        else:
+            state = "idle" if report else "never_run"
+        waiting = None
+        if job is not None and job.state == "waiting":
+            waiting = {"reason": job.waiting_reason, "resume_at": job.resume_at, "attempts": job.attempts}
         return {
-            "state": "running" if running_now(report) else ("idle" if report else "never_run"),
+            "state": state,
             "files_indexed": watch_settings._files_indexed(db),
             "last_run": last_run,
+            "waiting": waiting,
+            "catch_up": catch_up_progress(report),
             "problems": problems,
+        }
+
+    def catch_up_progress(report: Optional[dict[str, Any]]) -> dict[str, Any]:
+        from . import catch_up
+
+        try:
+            config, _saved = watch_settings.load_watch_config(config_path())
+        except ValueError:
+            config = watch_settings.SavedWatchConfig.default()
+        backlog = catch_up.read_backlog(db_path(), config.folders, config.scope)
+        rate = (report or {}).get("files_per_minute")
+        return {
+            "mode": config.catch_up,
+            "overnight_hours": list(config.overnight_hours),
+            **backlog,
+            "files_per_minute": rate,
+            "estimate_minutes": catch_up.estimate_minutes(backlog, rate),
         }
 
     @router.post("/v1/watch/run", status_code=202)
@@ -385,7 +521,7 @@ def build_watch_router(
     def cancel_run() -> dict[str, Any]:
         job = runner.cancel()
         if job is None:
-            raise HTTPException(status_code=404, detail="No Watch run started here is going.")
+            raise HTTPException(status_code=404, detail="No Watch run started here is going or waiting.")
         return {"job": job.to_dict()}
 
     return router

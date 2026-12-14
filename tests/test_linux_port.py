@@ -227,8 +227,16 @@ def test_setup_plan_never_writes_and_carries_no_secrets(tmp_path: Path) -> None:
     assert "--deny /x --max-minutes 10 --" in plan["service_unit"]
     assert any("systemctl --user enable --now egemma2-watch.timer" in step for step in plan["instructions"])
     written = linux_platform.write_units(plan)
-    assert [p.name for p in written] == ["egemma2-watch.service", "egemma2-watch.timer"]
+    assert [p.name for p in written] == ["egemma2-watch.service", "egemma2-watch.timer",
+                                         "egemma2-watch-catchup.service", "egemma2-watch-catchup.timer"]
     assert written[1].read_text() == plan["timer_unit"]
+    catch_up = plan["catch_up_service_unit"]
+    assert "--deny /x --catch-up --" in catch_up and "--max-minutes" not in catch_up
+    assert "ConditionACPower=true" in catch_up and "Nice=19" not in catch_up and "TimeoutStartSec=8h" in catch_up
+    assert "hf_secret" not in catch_up
+    assert "OnCalendar=*-*-* *:05:00" in plan["catch_up_timer_unit"].splitlines()
+    with pytest.raises(ValueError, match="own time budget"):
+        linux_platform.render_service_unit(watch_args=["egemma2", "watch", "--max-minutes", "10"], catch_up=True)
 
 
 @linux_only

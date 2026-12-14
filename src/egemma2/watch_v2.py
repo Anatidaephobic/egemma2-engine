@@ -66,7 +66,14 @@ _PHASES = ("text", "vision", "audio")
 _GOLDEN_TEXT = "EmbeddingGemma golden reference: A quiet river flows beneath the old stone bridge."
 _GIST_DEV = -1  # Negative inodes reserve a separate namespace from OS stat tuples.
 _CPU_RECHECK_SECONDS = 3.0
-_FILES_PER_ROOT = 8
+_FILES_PER_ROOT = 8  # Directories whose README lookup is remembered across nearby files.
+# Files gathered per root before one pass over the towers (text, then vision, then audio).
+# Each tower is loaded once per window instead of once per few files, which on a mixed folder
+# cut the model swaps to about a sixth (Kata ctm3). Per-file cursors are saved as each file's
+# phase finishes, so an interrupted window resumes where it stopped.
+_FILES_PER_WINDOW = 48
+# Discovery fills a window for at most this long before the files found so far are indexed.
+_WINDOW_FILL_SECONDS = 5.0
 _LABELS_PER_SLICE = 4
 _GISTS_PER_SLICE = 2
 _GIST_REVIEW_ENTRIES = 256  # Don't turn a reconciliation page into a wide directory crawl.
@@ -342,12 +349,19 @@ class WatchConfig:
     scope: str = "personal"
     model_id: str = DEFAULT_MODEL_ID
     dim: int = 256
-    max_minutes: float = 10.0  # Zero is uncapped and does not retry CPU holds.
+    # Wall-clock budget for one run, CPU waits included. Zero means no cap: run until the work is
+    # done, waiting out busy-CPU pauses. Battery, Low Power and heat holds still stop a run at once.
+    max_minutes: float = 10.0
     allow_on_battery: bool = False
     include_system: bool = False  # Alias for include=("system",); apps are separate.
     include: tuple[str, ...] = ()  # Skipped-by-default categories to index: "system", "apps".
     allow: tuple[Path, ...] = ()  # Paths indexed over every built-in rule except the hard floor.
     deny: tuple[Path, ...] = ()  # Paths never indexed. Most specific entry wins; a tie goes to deny.
+    # Pause while other programs keep the CPU busy (fs_guards.evaluate_throttle). False when this
+    # process already runs at low priority, where the OS makes Watch wait instead, or for an overnight
+    # catch-up run. Battery, Low Power and heat holds apply either way.
+    pause_when_busy: bool = True
+    priority: str = "normal"  # How this process runs, in words, for the run's stats.
     first_share_chunks: int = 25
     extraction_slow_seconds: float = 10.0
     extraction_timeout_seconds: float = 45.0
@@ -422,6 +436,7 @@ class WatchStats:
     cpu_wait_seconds: float = 0.0
     cpu_wait_timed_out: bool = False
     cpu_busy_fraction: Optional[float] = None  # Last valid sample excluding this process.
+    priority: str = ""  # How this run was scheduled by the OS (WatchConfig.priority).
     roots_complete: int = 0
     roots_partial: int = 0
     roots_skipped: int = 0
@@ -912,7 +927,7 @@ def run_watch_slice(
         config.roots, config.scope, config.db_path, config.state_dir, include_system=config.include_system,
         include=config.include, allow=config.allow, deny=config.deny,
     )
-    stats = WatchStats(roots_partial=len(policies))
+    stats = WatchStats(roots_partial=len(policies), priority=config.priority)
     stats.allow_notes = [note for policy in policies.values() for note in policy.allow_notes]
     failed: set[Path] = set()
     approved: dict[Path, DiscoveredFile] = {}
@@ -936,6 +951,11 @@ def run_watch_slice(
             num_cores=cores,
             hid_idle_seconds=reading.get("hid_idle_seconds"),
         )
+        if not config.pause_when_busy:
+            # Low priority (or an overnight catch-up): the OS gives other programs the CPU first, so
+            # busy CPU alone doesn't pause Watch. Skip sampling; the safety holds still apply.
+            reading["non_self_cpu_load"] = None
+            return reading, fs_guards.evaluate_throttle(**inputs)
         if cpu_sampler is not None:
             # Ignore the installed helper's legacy getloadavg value, even when it is below 1.
             reading["non_self_cpu_load"] = None
@@ -961,7 +981,9 @@ def run_watch_slice(
         if stats.held or stats.timed_out_slice or _deadline_reached():
             return False
         reading, decision = _poll_throttle()
-        if decision.cpu_only_hold and deadline is not None:
+        if decision.cpu_only_hold:
+            # A capped run waits inside its budget; an uncapped one (max_minutes 0) waits until the
+            # CPU is quiet again. Safety holds below still end either at once.
             if not wait_for_cpu:
                 return False  # Close extraction and save the cursor before polling again.
             wait_started = clock()
@@ -971,7 +993,7 @@ def run_watch_slice(
                 if on_cpu_wait is not None:
                     on_cpu_wait()
                 while decision.cpu_only_hold:
-                    remaining = deadline - clock()
+                    remaining = deadline - clock() if deadline is not None else _CPU_RECHECK_SECONDS
                     if remaining > 0:
                         sleeper(min(_CPU_RECHECK_SECONDS, remaining))
                     if _deadline_reached(waiting_for_cpu=True):
@@ -1701,6 +1723,7 @@ def run_watch_slice(
             return False
 
     parity_checked = False
+    window_deadline: float | None = None
     active_phase: Optional[str] = None
     last_logged_phase: Optional[str] = None
     labels_left = _LABELS_PER_SLICE
@@ -1779,9 +1802,11 @@ def run_watch_slice(
             last_logged_phase = phase
             remaining_phases = sum(bool(file_work(p) or (p == "vision" and gists))
                                    for p in _PHASES[phase_idx + 1:])
-            if deadline is not None and remaining_phases:
+            # Split this window's time (or the slice's, with one root) among the towers it needs.
+            limit = window_deadline if window_deadline is not None else deadline
+            if limit is not None and (remaining_phases or window_deadline is not None):
                 now = clock()
-                phase_deadline = now + max(0.0, deadline - now) / (1 + remaining_phases)
+                phase_deadline = now + max(0.0, limit - now) / (1 + remaining_phases)
             try:
                 for work in phase_items:
                     # Yield the batch (not the slice) between work units to
@@ -1838,7 +1863,7 @@ def run_watch_slice(
         seen = set()
         promoted = False
         for scan in scans:
-            for job in state.files(scan, _FILES_PER_ROOT, stage=stage):
+            for job in state.files(scan, _FILES_PER_WINDOW, stage=stage):
                 if _deadline_reached():
                     break
                 if job.path in seen:
@@ -1888,9 +1913,15 @@ def run_watch_slice(
                 jobs.append((scan, job, work))
             if promoted:
                 break
+        nonlocal window_deadline
         try:
             if promoted:
                 return True  # Known new openings outrank every prepared tail.
+            if deadline is not None and len(policies) > 1:
+                # A window holds many files, so give each root a share of what's left of a timed
+                # slice; the rest of the window waits for the root's next turn.
+                now = clock()
+                window_deadline = now + max(0.0, deadline - now) / len(policies)
             _run_batch(items, pending, int(stage == "opening"))
             for scan, job, work in jobs:
                 if work is None or work.item.path in failed or all(
@@ -1903,6 +1934,7 @@ def run_watch_slice(
                 else:
                     state.defer(scan, job.sequence)
         finally:
+            window_deadline = None
             # An exception (including a rolled-back save) never acknowledges jobs.
             approved.clear()
             failed.clear()
@@ -1959,22 +1991,30 @@ def run_watch_slice(
                     # A small producer:consumer window avoids loading every queued path
                     # or letting discovery bury new work behind an unbounded open queue.
                     for scan in group:
-                        if state.is_exhausted(scan) or state.has_files(scan, stage="opening", offset=_FILES_PER_ROOT):
-                            continue
-                        if not _ready():
-                            return stats
-                        if last_discovery_seconds > 1.0:
-                            _unload_active()
-                        began = clock()
-                        batch = _watch_discovery.advance(
-                            state, scan, policies[scan.root], _classify_watch_kind,
-                            expired=_deadline_reached, quarantined=quarantine.is_quarantined,
-                            uncapped=deadline is None,
-                        )
-                        last_discovery_seconds = clock() - began
-                        stats.discovery_seconds += last_discovery_seconds
-                        stats.files_scanned += batch.files
-                        skips.update(batch.skips)
+                        # Fill a window of files before indexing so each tower loads once for
+                        # all of them, but don't let a slow or sparse crawl hold indexing back.
+                        fill_began = clock()
+                        while not (state.is_exhausted(scan)
+                                   or state.has_files(scan, stage="opening", offset=_FILES_PER_WINDOW - 1)):
+                            if clock() - fill_began >= _WINDOW_FILL_SECONDS and state.has_files(
+                                    scan, stage="opening"):
+                                break
+                            if not _ready():
+                                return stats
+                            if last_discovery_seconds > 1.0:
+                                _unload_active()
+                            began = clock()
+                            batch = _watch_discovery.advance(
+                                state, scan, policies[scan.root], _classify_watch_kind,
+                                expired=_deadline_reached, quarantined=quarantine.is_quarantined,
+                                uncapped=deadline is None,
+                            )
+                            last_discovery_seconds = clock() - began
+                            stats.discovery_seconds += last_discovery_seconds
+                            stats.files_scanned += batch.files
+                            skips.update(batch.skips)
+                            if _deadline_reached():
+                                break
                     if not _ready():
                         return stats
                     _consume(group, "opening")

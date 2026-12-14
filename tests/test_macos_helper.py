@@ -88,6 +88,14 @@ def test_setup_plan_is_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert argv[-2:] == list(map(str, paths))
     instructions = " ".join(plan["instructions"])
     assert "Full Disk Access" in instructions
+    catch_up = plistlib.loads(plan["catch_up_launchd_plist"].encode())
+    assert catch_up["Label"] == "local.egemma2.watch-catchup"
+    assert catch_up["StartCalendarInterval"] == [{"Minute": 5}]
+    assert "Nice" not in catch_up and catch_up["ProcessType"] == "Standard"
+    argv = catch_up["ProgramArguments"]
+    assert "--catch-up" in argv and "--max-minutes" not in argv and argv[-2:] == list(map(str, paths))
+    assert plan["catch_up_plist_path"] == str(plist.with_name("local.egemma2.watch-catchup.plist"))
+    assert "catch-up" in instructions
     assert "Keychain" in instructions
     assert "codesign" in instructions
     assert "preflight" in instructions
