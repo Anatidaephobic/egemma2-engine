@@ -344,7 +344,7 @@ class WatchConfig:
     dim: int = 256
     max_minutes: float = 10.0  # Zero is uncapped and does not retry CPU holds.
     allow_on_battery: bool = False
-    include_system: bool = False  # Alias for include=("system", "apps").
+    include_system: bool = False  # Alias for include=("system",); apps are separate.
     include: tuple[str, ...] = ()  # Skipped-by-default categories to index: "system", "apps".
     allow: tuple[Path, ...] = ()  # Paths indexed over every built-in rule except the hard floor.
     deny: tuple[Path, ...] = ()  # Paths never indexed. Most specific entry wins; a tie goes to deny.

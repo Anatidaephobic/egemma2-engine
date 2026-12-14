@@ -439,9 +439,13 @@ def platform_tables() -> GuardTables:
     return _platform_tables
 
 
-def normalize_include(include: Iterable[str] = (), *, include_system: bool = False) -> frozenset[str]:
-    """Validate --include categories; ``include_system`` is shorthand for all of them."""
-    chosen = frozenset(include) | (frozenset(INCLUDE_CATEGORIES) if include_system else frozenset())
+def normalize_include(
+    include: Iterable[str] = (), *, include_system: bool = False, include_apps: bool = False,
+) -> frozenset[str]:
+    """Validate --include categories. ``include_system`` adds only ``system`` and
+    ``include_apps`` only ``apps``: each switch means just its own category."""
+    chosen = (frozenset(include) | (frozenset({"system"}) if include_system else frozenset())
+              | (frozenset({"apps"}) if include_apps else frozenset()))
     unknown = chosen - frozenset(INCLUDE_CATEGORIES)
     if unknown:
         raise ValueError(f"unknown --include category: {', '.join(sorted(unknown))} "
@@ -484,12 +488,13 @@ class PathRules:
 
     def __init__(
         self, tables: GuardTables, home: PathLike, *, include: Iterable[str] = (),
-        include_system: bool = False, excluded_paths: Collection[PurePath] = frozenset(),
+        include_system: bool = False, include_apps: bool = False,
+        excluded_paths: Collection[PurePath] = frozenset(),
         excluded_trees: Collection[PurePath] = (), allow: Iterable[PurePath] = (),
         deny: Iterable[PurePath] = (),
     ) -> None:
         self.tables = tables
-        self.include = normalize_include(include, include_system=include_system)
+        self.include = normalize_include(include, include_system=include_system, include_apps=include_apps)
         self.home = tables.flavour(home)
         self._folded_home = tables.fold(home)
         self._home_private = tuple(self._folded_home / name for name in tables.home_private)
@@ -711,7 +716,7 @@ class WatchEligibility:
 
     ``include`` lifts categories of built-in rules everywhere: ``system`` the OS
     itself (``system_tree``), ``apps`` installed software (``app_tree`` and the
-    ``system_package`` bundles). ``include_system`` means both. ``allow`` and
+    ``system_package`` bundles). ``include_system`` means ``system`` alone. ``allow`` and
     ``deny`` are the user's own path lists and beat every built-in rule; only the
     hard floor (``HARD_FLOOR_REASONS``) beats them. See ``PathRules`` for the
     precedence. ``excluded_paths``/``excluded_trees`` are Watch's own index and
@@ -729,7 +734,7 @@ class WatchEligibility:
         self.root = _watch_path(root)
         self.scope = scope
         self.include = normalize_include(include, include_system=include_system)
-        self.include_system = set(INCLUDE_CATEGORIES) <= self.include
+        self.include_system = "system" in self.include
         self._home = _watch_path(Path.home() if home is None else home)
         self._excluded_paths = _configured_exclusions(self.tables, excluded_paths)
         self._excluded_trees = _configured_exclusions(self.tables, excluded_trees)

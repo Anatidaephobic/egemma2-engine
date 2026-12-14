@@ -1,29 +1,32 @@
 # egemma2 Launcher
 
-A keyboard-first search window for what egemma2 Watch has indexed, built with
+A keyboard-first search window for the files in the folders you choose, built with
 [GPUI](https://www.gpui.rs). Press the shortcut from any app, type, and open the file.
 
-- **Search** documents, pictures, audio, video and code. Results are grouped by kind with a
-  best match on top; weak matches stay behind a "Show weak matches" row.
-- **Filters**: All, Documents, Images, Audio, Video, Code (Tab and Shift-Tab move between them).
-  Images switches to a thumbnail grid.
-- **Search by image**: ⌘I / Ctrl+I picks a picture, or drop one on the window.
+- **Search** inside documents, pictures, audio, video and code. Results are grouped by kind with
+  the top result first; less likely results stay behind a "Show N more" row.
+- **Filters**: All, Documents, Pictures, Audio, Video, Code (Tab and Shift-Tab move between them).
+  Pictures switches to a thumbnail grid. The groups in the list use the same names.
+- **Search by picture**: ⌘I / Ctrl+I picks a picture, or drop one on the window.
   ⌘D / Ctrl+D finds files like the selected one.
 - **Preview** on the right: thumbnail, where the match is (page, lines, time), score, folder
   notes, and the matched words highlighted.
-- **Footer** shows how Watch is doing; click it for Watch settings.
-- **Menu bar icon** (macOS) or **tray icon** (Windows) with Search, Settings, Run Watch Now, Quit.
-- **Settings**: shortcut, open at login, appearance (follows the system by default), search
-  defaults, Watch folders and rules, Watch runs (preview or run now), engine and server.
+- **Footer** shows how many files are searchable and when they were last updated. It highlights
+  on hover with a › and opens the Folders page; a Settings button sits at the right (⌘, / Ctrl+,).
+- **Menu bar icon** (macOS) or **tray icon** (Windows) with Search, Settings, Update Now, Quit.
+- **Settings**: General (shortcut, open at login, appearance, where to look), Folders (folders to
+  search, exceptions, the separate System files and Apps switches, updates), Advanced (the search
+  engine and how it runs), About.
 
 ## How it talks to egemma2
 
 The app calls `egemma2 serve` on `http://127.0.0.1:8174` (see `docs/SERVER_API.md`). If nothing
 answers there, it starts `egemma2 serve --idle-timeout 300` itself, so the model unloads after
-5 idle minutes. It looks for `egemma2` in Settings → Engine, then `PATH`, then the usual install
+5 idle minutes. It looks for `egemma2` in Settings → Advanced, then `PATH`, then the usual install
 folders (`~/.local/bin`, Homebrew, Python's user Scripts folder on Windows). A server it started
-stops when you quit the app from the menu bar icon. Its log is in the app's data folder
-(Settings → Engine → Show server log).
+stops when you quit the app, from the menu bar icon or by any other way: the app stops it on
+quit, and the server also exits by itself within a second or two if the app is gone
+(`EGEMMA2_PARENT_PID`). Its log is in the app's data folder (Settings → Advanced → Show log).
 
 ## Run it
 

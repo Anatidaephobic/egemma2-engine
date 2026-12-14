@@ -33,14 +33,14 @@ impl ServerState {
 
     pub fn describe(&self) -> String {
         match self {
-            ServerState::Checking => "Checking for egemma2…".into(),
-            ServerState::Running(_) => "egemma2 is running".into(),
-            ServerState::Starting => "Starting egemma2…".into(),
+            ServerState::Checking => "Starting search…".into(),
+            ServerState::Running(_) => "Search is running".into(),
+            ServerState::Starting => "Starting search…".into(),
             ServerState::NotInstalled => {
-                "egemma2 isn't installed where this app can find it. Install it, or set its path in Settings.".into()
+                "Can't find egemma2 on this computer. Install it, or point to it in Settings › Advanced.".into()
             }
-            ServerState::Stopped => "egemma2 isn't running. Start it with `egemma2 serve`, or turn on starting it in Settings.".into(),
-            ServerState::Failed(why) => format!("egemma2 didn't start: {why}"),
+            ServerState::Stopped => "Search isn't running. Turn on starting it in Settings › Advanced.".into(),
+            ServerState::Failed(why) => format!("Search didn't start: {why}"),
         }
     }
 }
@@ -139,6 +139,8 @@ fn spawn(program: &Path, port: u16) -> std::io::Result<Child> {
     command
         .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
         .args(["--idle-timeout", &IDLE_TIMEOUT_SECONDS.to_string()])
+        // The server stops by itself if this app goes away without stopping it.
+        .env("EGEMMA2_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);

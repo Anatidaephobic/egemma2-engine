@@ -449,7 +449,7 @@ impl Launcher {
         }
         let Some(hit) = self.selected_hit().cloned() else { return };
         if !hit.exists {
-            self.notice = Some(format!("{} isn't there any more. Watch removes it on its next run.", hit.file_name));
+            self.notice = Some(format!("{} isn't there any more. It drops out of search at the next update.", hit.file_name));
             cx.notify();
             return;
         }
@@ -664,8 +664,8 @@ fn is_picture(path: &Path) -> bool {
 
 fn friendly_error(err: &ApiError) -> String {
     match err {
-        ApiError::Unreachable(_) => "egemma2 isn't running. Starting it…".into(),
-        ApiError::Status { status: 404, detail } => format!("No index yet. Add folders in Settings and run Watch. ({detail})"),
+        ApiError::Unreachable(_) => "Search isn't running. Starting it…".into(),
+        ApiError::Status { status: 404, .. } => "Nothing to search yet. Choose folders in Settings.".into(),
         ApiError::Status { status: 409, detail } => detail.clone(),
         other => other.to_string(),
     }
@@ -785,7 +785,7 @@ impl Launcher {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.surface))
                     .child(kbd(theme, &shortcut_label("secondary-i")))
-                    .child("Search by image…")
+                    .child("Search by picture…")
                     .on_click(cx.listener(|this, _, window, cx| this.pick_image(&PickImage, window, cx))),
             )
     }
@@ -801,9 +801,9 @@ impl Launcher {
                     None => format!("{ms} ms"),
                 }
             }
-            Status::Searching { slow: true, .. } => "Loading the model…".into(),
+            Status::Searching { slow: true, .. } => "Getting ready…".into(),
             Status::Searching { .. } => "Searching…".into(),
-            _ => watch_files.map(|f| format!("{} files indexed", results::thousands(f))).unwrap_or_default(),
+            _ => watch_files.map(|f| format!("{} files", results::thousands(f))).unwrap_or_default(),
         };
         div()
             .h(px(38.))
@@ -888,14 +888,14 @@ impl Launcher {
         match &self.status {
             Status::Failed(message) => Some(message.clone()),
             Status::Idle if !self.has_query(cx) => Some(
-                "Type to search what Watch has indexed: documents, pictures, audio, video and code. Drop a picture here to find ones like it."
+                "Search inside your documents, pictures, audio, video and code. Drop a picture here to find ones like it."
                     .into(),
             ),
             Status::Searching { slow: true, .. } if self.hits.is_empty() => {
-                Some("Loading the model. The first search after a break takes a few seconds.".into())
+                Some("Getting ready. The first search after a break takes a few seconds.".into())
             }
             Status::Done { .. } if self.hits.is_empty() && matches!(self.by, QueryBy::Similar { .. }) => {
-                Some("Nothing else in the index looks like this.".into())
+                Some("Nothing else looks like this.".into())
             }
             Status::Done { .. } if self.hits.is_empty() => Some(if self.filter == Filter::All {
                 "Nothing matches.".into()
@@ -976,9 +976,9 @@ impl Launcher {
     fn render_weak_toggle(&self, theme: &Theme, ix: usize, count: usize, shown: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = ix == self.selected;
         let label = if shown {
-            "Hide weak matches".to_string()
+            "Show fewer results".to_string()
         } else {
-            format!("Show {count} weak match{}", if count == 1 { "" } else { "es" })
+            format!("Show {count} more, less likely result{}", if count == 1 { "" } else { "s" })
         };
         div()
             .id(("weak", ix))
@@ -1047,7 +1047,7 @@ impl Launcher {
         if self.weak_count > 0 {
             let pos = self.grid.len();
             let selected = self.selected == pos;
-            let label = if self.show_weak { "Hide weak".to_string() } else { format!("+{} weak", self.weak_count) };
+            let label = if self.show_weak { "Fewer".to_string() } else { format!("+{} more", self.weak_count) };
             tiles.push(
                 div()
                     .id("weak-tile")
@@ -1145,14 +1145,14 @@ impl Launcher {
                     .into_any_element()
             }
         };
-        let strength = if hit.weak { ("weak", theme.yellow) } else { ("strong", theme.green) };
+        let strength = if hit.weak { ("loose match", theme.yellow) } else { ("close match", theme.green) };
         let mut meta: Vec<(String, AnyElement)> = vec![(
             "Match".into(),
             div()
                 .flex()
                 .gap(px(6.))
                 .items_center()
-                .child(format!("{} · score {:.2} · z {:.1}", results::kind_label(&hit.kind), hit.score, hit.z))
+                .child(format!("{} · score {:.2}", results::kind_label(&hit.kind), hit.score))
                 .child(
                     div()
                         .px(px(5.))
@@ -1165,10 +1165,10 @@ impl Launcher {
                 .into_any_element(),
         )];
         if let Some(loc) = results::location(hit) {
-            meta.push(("Where".into(), div().child(loc).into_any_element()));
+            meta.push(("Found at".into(), div().child(loc).into_any_element()));
         }
         if let Some(note) = hit.contexts.last() {
-            meta.push(("Folder note".into(), div().child(note.description.clone()).into_any_element()));
+            meta.push(("About this folder".into(), div().child(note.description.clone()).into_any_element()));
         }
         if !hit.exists {
             meta.push((
@@ -1220,7 +1220,7 @@ impl Launcher {
         } else if let Some(summary) = &state.watch {
             results::watch_line(summary, jiff::Timestamp::now())
         } else {
-            (WatchTone::Off, "Checking Watch…".to_string())
+            (WatchTone::Off, "Checking your folders…".to_string())
         };
         let dot = match tone {
             WatchTone::Good => theme.green,
@@ -1251,21 +1251,50 @@ impl Launcher {
             .text_size(px(12.))
             .text_color(theme.muted)
             .child(
-                div()
-                    .id("watch-status")
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(7.))
-                    .cursor_pointer()
-                    .child(div().size(px(7.)).flex_none().rounded(px(4.)).bg(dot))
-                    .child(div().truncate().child(line))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dismiss_window(window, cx);
-                        crate::window::open_settings(Some(crate::settings_view::Page::Watch), cx);
-                    })),
+                // The status looks and acts like a button: it opens the Folders page of Settings.
+                div().flex_1().min_w_0().flex().child(
+                    div()
+                        .id("watch-status")
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(7.))
+                        .ml(px(-7.))
+                        .px(px(7.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.selected).text_color(theme.text))
+                        .child(div().size(px(7.)).flex_none().rounded(px(4.)).bg(dot))
+                        .child(div().truncate().child(line))
+                        .child(div().flex_none().text_color(theme.faint).child("›"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dismiss_window(window, cx);
+                            crate::window::open_settings(Some(crate::settings_view::Page::Watch), cx);
+                        })),
+                ),
             )
+            .when(!has_hit, |f| {
+                f.child(
+                    div()
+                        .id("open-settings")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(7.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.selected).text_color(theme.text))
+                        .child(kbd(theme, &shortcut_label("secondary-,")))
+                        .child("Settings")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dismiss_window(window, cx);
+                            crate::window::open_settings(None, cx);
+                        })),
+                )
+            })
             .when(has_hit, |f| {
                 f.child(hint(theme, "↵", "Open"))
                     .child(hint(theme, &shortcut_label("secondary-enter"), reveal))

@@ -20,10 +20,10 @@ impl Tray {
         use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
         use tray_icon::{Icon, TrayIconBuilder};
 
-        let status = MenuItem::with_id("status", "Checking Watch…", false, None);
+        let status = MenuItem::with_id("status", "Checking your folders…", false, None);
         let open = MenuItem::with_id("open", format!("Search Files\t{shortcut}"), true, None);
         let settings = MenuItem::with_id("settings", "Settings…", true, None);
-        let run = MenuItem::with_id("run", "Run Watch Now", true, None);
+        let run = MenuItem::with_id("run", "Update Now", true, None);
         let quit = MenuItem::with_id("quit", "Quit egemma2", true, None);
         let menu = Menu::new();
         menu.append(&status)?;

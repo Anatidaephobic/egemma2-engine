@@ -108,7 +108,9 @@ def test_windows_location_rules(path, reason, category):
     for include in guards.INCLUDE_CATEGORIES:
         expected = None if include == category else reason
         assert _rules(include=[include]).name_reason(path) == expected, include
-    assert _rules(include_system=True).name_reason(path) == (None if category else reason)
+    # --include-system is the system category alone; apps stay out unless asked for.
+    assert _rules(include_system=True).name_reason(path) == (None if category == "system" else reason)
+    assert _rules(include_apps=True).name_reason(path) == (None if category == "apps" else reason)
 
 
 @pytest.mark.parametrize("path", [

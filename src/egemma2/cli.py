@@ -1002,7 +1002,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         f"idle_timeout={args.idle_timeout}s)",
         file=sys.stderr,
     )
-    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
+    from . import _parent_watch
+
+    parent = _parent_watch.parent_pid_from_env()
+    if parent is not None:
+        _parent_watch.watch(parent, _parent_watch.exit_now)
+    # A model load or a long request can hold a graceful shutdown open; don't wait on it for long.
+    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level, timeout_graceful_shutdown=3)
     return 0
 
 
@@ -1040,7 +1046,7 @@ def _system_skip_notice(skips: dict[str, int], include: Iterable[str] | bool) ->
             lines.append(f"Skipped {what[category]} ({detail}). Pass --include {category} to index them.")
     if not lines:
         return None
-    return " ".join(lines) + " --include-system lifts both."
+    return " ".join(lines)
 
 
 def _allow_note_lines(notes: Iterable[tuple[str, str]]) -> list[str]:
@@ -1075,6 +1081,8 @@ def _watch_rule_args(args: argparse.Namespace, config_path: Optional[Path] = Non
         out += ["--include", category]
     if args.include_system:
         out.append("--include-system")
+    if getattr(args, "include_apps", False):
+        out.append("--include-apps")
     for flag, paths in (("--allow", args.allow), ("--deny", args.deny)):
         for path in paths or ():
             out += [flag, str(Path(path).expanduser().absolute())]
@@ -1102,7 +1110,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     max_minutes = float(args.max_minutes if args.max_minutes is not None else
                         (saved.max_minutes if saved else 10.0))
     on_battery = bool(args.on_battery or (saved.on_battery if saved else False))
-    include = tuple(sorted(set(args.include or ()) | set(saved.include if saved else ())))
+    include = tuple(sorted(set(args.include or ()) | set(saved.include if saved else ())
+                           | ({"apps"} if getattr(args, "include_apps", False) else set())))
     cli_allow = tuple(Path(p).expanduser().absolute() for p in args.allow or ())
     cli_deny = tuple(Path(p).expanduser().absolute() for p in args.deny or ())
     allow = tuple(dict.fromkeys((*(saved.allow if saved else ()), *cli_allow)))
@@ -1487,7 +1496,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_watch.add_argument(
         "--include-system", action="store_true",
-        help="Same as --include system --include apps (kept for existing scripts and scheduled tasks).",
+        help="Same as --include system: the OS's own files only. Apps are separate (--include-apps).",
+    )
+    p_watch.add_argument(
+        "--include-apps", action="store_true", help="Same as --include apps: installed software only.",
     )
     p_watch.add_argument(
         "--allow", action="append", metavar="PATH",

@@ -121,7 +121,10 @@ fn handle(command: Command, cx: &mut App) {
         Command::ToggleLauncher => window::toggle_launcher(cx),
         Command::OpenSettings => window::open_settings(None, cx),
         Command::RunWatch => run_watch(cx),
-        Command::Quit => cx.quit(),
+        Command::Quit => {
+            server::stop_ours();
+            cx.quit()
+        }
     }
 }
 
@@ -197,6 +200,14 @@ fn main() {
         .detach();
 
         cx.on_app_quit(|_| async { server::stop_ours() }).detach();
+        // Quitting by a signal skips on_app_quit; stop the server here too. If this app dies
+        // without either (a crash, kill -9), the server sees it gone and stops by itself.
+        if let Err(err) = ctrlc::set_handler(|| {
+            server::stop_ours();
+            std::process::exit(0);
+        }) {
+            log::warn!("couldn't watch for quit signals: {err}");
+        }
 
         if !background {
             window::show_launcher(cx);

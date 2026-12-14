@@ -640,7 +640,9 @@ def test_watch_eligibility_include_system_opt_in(tmp_path):
     (root / "Tool.app" / "Contents" / "readme.md").write_text("Bundled help.")
     (root / ".env.local").write_text("SECRET=1")
     default = guards.WatchEligibility(root)
-    opted = guards.WatchEligibility(root, include_system=True)
+    # Bundles are apps: --include-system (the OS itself) leaves them out.
+    assert guards.WatchEligibility(root, include_system=True).check(root / "Kit.framework")[0] == "system_package"
+    opted = guards.WatchEligibility(root, include=("apps",))
     assert default.check(root / "Tool.app" / "Contents" / "readme.md")[0] == "system_package"
     assert default.check(root / "Kit.framework")[0] == "system_package"
     assert opted.check(root / "Tool.app" / "Contents" / "readme.md")[0] is None

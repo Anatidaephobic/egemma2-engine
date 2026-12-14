@@ -134,7 +134,7 @@ impl Theme {
             "image" | "screenshot" => self.green,
             "video" => self.purple,
             "audio" => self.yellow,
-            "code" | "ts" => self.cyan,
+            "code" => self.cyan,
             "markdown" => self.accent,
             _ => self.muted,
         }

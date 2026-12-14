@@ -290,12 +290,17 @@ def test_watch_dry_run_reports_system_skips_and_include_system(tmp_path, capsys)
     assert cli.main(base) == 0
     out = capsys.readouterr()
     assert "Dry run: 1 files discovered" in out.out
-    assert "system_package=1" in out.err and "--include-system" in out.err
+    assert "system_package=1" in out.err and "--include apps" in out.err
 
+    # App bundles are apps, not system files: --include-system leaves them out.
     assert cli.main([*base, "--include-system"]) == 0
     out = capsys.readouterr()
+    assert "Dry run: 1 files discovered" in out.out
+
+    assert cli.main([*base, "--include-apps"]) == 0
+    out = capsys.readouterr()
     assert "Dry run: 2 files discovered" in out.out
-    assert "--include-system" not in out.err
+    assert "--include apps" not in out.err
 
     assert cli.main([*base, "--json"]) == 0
     report = json.loads(capsys.readouterr().out)

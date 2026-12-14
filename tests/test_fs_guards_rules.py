@@ -110,7 +110,9 @@ def test_windows_include_categories_and_allow_lift_their_own_rules():
     assert _win(include=["apps"]).name_reason(program_files) is None
     assert _win(include=["apps"]).name_reason(windows) == "system_tree"
     assert _win(include=["system"]).name_reason(windows) is None
-    assert _win(include_system=True).name_reason(program_files) is None
+    # System files and apps are separate switches: system never brings in Program Files.
+    assert _win(include_system=True).name_reason(program_files) == "app_tree"
+    assert _win(include_system=True).name_reason(windows) is None
     assert _win(allow=[r"C:\Program Files\Vendor"]).name_reason(program_files) is None
     # A deny still beats --include.
     assert _win(include=["apps"], deny=[r"C:\Program Files"]).name_reason(program_files) == "denied"
@@ -193,7 +195,9 @@ def test_allow_on_gen_schemas_lifts_the_pair_it_ends_in():
 def test_unknown_include_category_is_refused():
     with pytest.raises(ValueError):
         guards.normalize_include(["everything"])
-    assert guards.normalize_include([], include_system=True) == {"system", "apps"}
+    assert guards.normalize_include([], include_system=True) == {"system"}
+    assert guards.normalize_include([], include_apps=True) == {"apps"}
+    assert guards.normalize_include([], include_system=True, include_apps=True) == {"system", "apps"}
 
 
 # --- A real folder on this machine --------------------------------------------------

@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 auto-launch = "0.6"
+# Stops the server it started when the app is told to quit by a signal (Ctrl-C, kill, logout).
+ctrlc = { version = "3", features = ["termination"] }
 dirs = "6"
 env_logger = "0.11"
 futures = "0.3"

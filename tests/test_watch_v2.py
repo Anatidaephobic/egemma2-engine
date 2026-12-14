@@ -2169,8 +2169,8 @@ def test_watch_preview_and_index_accept_verified_keynote_but_not_keys(tmp_path, 
         assert store.search_fts("coastal sediment") and not store.search_fts("secretmarker")
 
 
-def test_watch_include_system_indexes_bundles_and_opt_out_stops_new_work(tmp_path):
-    config = _watch_config(tmp_path, max_minutes=0, include_system=True)
+def test_watch_include_apps_indexes_bundles_and_opt_out_stops_new_work(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0, include=("apps",))
     root = config.roots[0]
     (root / "Tool.app" / "Contents").mkdir(parents=True)
     help_md = root / "Tool.app" / "Contents" / "help.md"
@@ -2186,12 +2186,12 @@ def test_watch_include_system_indexes_bundles_and_opt_out_stops_new_work(tmp_pat
     assert stats.discovery_skips.get("system_package", 0) == 0
     assert {help_md, note} <= paths()
 
-    stats = _run(dataclasses.replace(config, include_system=False))
+    stats = _run(dataclasses.replace(config, include=()))
     assert stats.discovery_skips.get("system_package") == 1
     # Like any newly excluded path, an existing file is not treated as deleted (_confirmed_missing).
     assert {help_md, note} <= paths()
     (root / "Tool.app" / "Contents" / "new.md").write_text("A newly installed help page about scanner setup.")
-    _run(dataclasses.replace(config, include_system=False))
+    _run(dataclasses.replace(config, include=()))
     assert root / "Tool.app" / "Contents" / "new.md" not in paths()
 
 

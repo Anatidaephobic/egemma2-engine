@@ -20,7 +20,7 @@ impl Filter {
         match self {
             Filter::All => "All",
             Filter::Documents => "Documents",
-            Filter::Images => "Images",
+            Filter::Images => "Pictures",
             Filter::Audio => "Audio",
             Filter::Video => "Video",
             Filter::Code => "Code",
@@ -35,7 +35,7 @@ impl Filter {
             Filter::Images => &["image", "screenshot"],
             Filter::Audio => &["audio"],
             Filter::Video => &["video"],
-            Filter::Code => &["code", "ts"],
+            Filter::Code => &["code"],
         };
         Some(kinds.iter().map(|k| k.to_string()).collect())
     }
@@ -44,9 +44,9 @@ impl Filter {
         match self {
             Filter::All => true,
             Filter::Documents => matches!(category(hit), Category::Documents),
-            Filter::Images => matches!(category(hit), Category::Images),
-            Filter::Audio => hit.kind == "audio",
-            Filter::Video => hit.kind == "video",
+            Filter::Images => matches!(category(hit), Category::Pictures),
+            Filter::Audio => matches!(category(hit), Category::Audio),
+            Filter::Video => matches!(category(hit), Category::Video),
             Filter::Code => matches!(category(hit), Category::Code),
         }
     }
@@ -60,9 +60,11 @@ impl Filter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Category {
     Documents,
-    Images,
-    VideoAudio,
+    Pictures,
+    Audio,
+    Video,
     Code,
+    Folders,
     Other,
 }
 
@@ -70,9 +72,11 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Category::Documents => "Documents",
-            Category::Images => "Images",
-            Category::VideoAudio => "Video & audio",
+            Category::Pictures => "Pictures",
+            Category::Audio => "Audio",
+            Category::Video => "Video",
             Category::Code => "Code",
+            Category::Folders => "Folders",
             Category::Other => "Other",
         }
     }
@@ -81,9 +85,11 @@ impl Category {
 pub fn category(hit: &Hit) -> Category {
     match hit.kind.as_str() {
         "doc" | "pdf" | "html" => Category::Documents,
-        "image" | "screenshot" => Category::Images,
-        "video" | "audio" => Category::VideoAudio,
-        "code" | "ts" => Category::Code,
+        "image" | "screenshot" => Category::Pictures,
+        "audio" => Category::Audio,
+        "video" => Category::Video,
+        "code" => Category::Code,
+        "folder" => Category::Folders,
         _ => Category::Other,
     }
 }
@@ -94,7 +100,7 @@ pub enum Row {
     Section(String),
     /// Index into the response's hits.
     Hit(usize),
-    /// "Show N weak matches" / "Hide weak matches".
+    /// "Show N more results" / "Show fewer results".
     WeakToggle { count: usize, shown: bool },
 }
 
@@ -104,7 +110,7 @@ impl Row {
     }
 }
 
-/// Groups hits for the list: the top hit as "Best match", then one section per kind of file in
+/// Groups hits for the list: the top hit as "Top result", then one section per kind of file in
 /// the order of each section's best hit. Weak hits wait behind a toggle row at the end.
 pub fn group(hits: &[Hit], filter: Filter, show_weak: bool) -> Vec<Row> {
     let visible: Vec<usize> = (0..hits.len()).filter(|&i| filter.matches(&hits[i])).collect();
@@ -112,7 +118,7 @@ pub fn group(hits: &[Hit], filter: Filter, show_weak: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut rest = strong.as_slice();
     if filter == Filter::All && strong.len() > 1 {
-        rows.push(Row::Section("Best match".into()));
+        rows.push(Row::Section("Top result".into()));
         rows.push(Row::Hit(strong[0]));
         rest = &strong[1..];
     }
@@ -178,7 +184,6 @@ pub fn kind_label(kind: &str) -> String {
         "screenshot" => "Screenshot".into(),
         "video" => "Video".into(),
         "audio" => "Audio".into(),
-        "ts" => "Transcript".into(),
         "folder" => "Folder".into(),
         "" => "File".into(),
         other => {
@@ -247,7 +252,7 @@ pub fn location(hit: &Hit) -> Option<String> {
             _ => format!("Page {}", start as i64),
         });
     }
-    let text_kind = matches!(hit.kind.as_str(), "doc" | "code" | "html" | "ts");
+    let text_kind = matches!(hit.kind.as_str(), "doc" | "code" | "html");
     if text_kind && matches!(bucket, None | Some("text")) && start >= 1.0 {
         let first = start.floor() as i64;
         let last = end.map(|e| e.floor() as i64).unwrap_or(first);
@@ -371,7 +376,7 @@ pub fn hold_reason_words(reason: &str) -> String {
     } else if flag("low_power") {
         "paused in Low Power Mode".into()
     } else if reason.contains("another Watch") {
-        "waiting for another run to finish".into()
+        "waiting for another update to finish".into()
     } else if reason.contains("thermal=serious") || reason.contains("thermal=critical") {
         "paused while the computer cools down".into()
     } else if reason.contains("cpu_busy") {
@@ -391,14 +396,18 @@ pub enum WatchTone {
     Off,
 }
 
-/// The footer's Watch line, e.g. "Watch last ran 5 min ago · 4,644 files".
+/// The footer's status line, e.g. "4,644 files · updated 5 min ago".
 pub fn watch_line(summary: &WatchSummary, now: jiff::Timestamp) -> (WatchTone, String) {
-    let files = summary.files_indexed.map(|n| format!(" · {} files", thousands(n))).unwrap_or_default();
+    let count = summary.files_indexed.map(|n| format!("{} file{}", thousands(n), if n == 1 { "" } else { "s" }));
+    let files = count.as_ref().map(|c| format!(" · {c}")).unwrap_or_default();
     if summary.state == "running" {
-        return (WatchTone::Busy, format!("Watch is indexing now{files}"));
+        return (WatchTone::Busy, format!("Adding your files to search{files}"));
     }
     if summary.state == "never_run" || summary.last_run.is_none() {
-        return (WatchTone::Off, format!("Watch hasn't run yet{files}"));
+        if summary.files_indexed.unwrap_or(0) == 0 {
+            return (WatchTone::Off, "Nothing to search yet. Choose folders".into());
+        }
+        return (WatchTone::Off, format!("Not updated yet{files}"));
     }
     let run = summary.last_run.as_ref().expect("checked above");
     let when = run
@@ -410,19 +419,22 @@ pub fn watch_line(summary: &WatchSummary, now: jiff::Timestamp) -> (WatchTone, S
         .unwrap_or_default();
     if run.held == Some(true) {
         let why = hold_reason_words(run.hold_reason.as_deref().unwrap_or(""));
-        return (WatchTone::Waiting, format!("Watch {why}{files}"));
+        return (WatchTone::Waiting, format!("Updates {why}{files}"));
     }
     if !summary.problems.is_empty() {
         let n = summary.problems.len();
-        return (WatchTone::Problem, format!("Watch needs a look: {n} problem{}{files}", if n == 1 { "" } else { "s" }));
+        return (WatchTone::Problem, format!("{n} thing{} to look at in your folders{files}", if n == 1 { "" } else { "s" }));
     }
     if matches!(run.state.as_deref(), Some("failed") | Some("error")) {
-        return (WatchTone::Problem, format!("Watch's last run failed{when}{files}"));
+        return (WatchTone::Problem, format!("The last update didn't finish{when}{files}"));
     }
     if run.timed_out == Some(true) {
-        return (WatchTone::Waiting, format!("Watch ran out of time{when}, it carries on next run{files}"));
+        return (WatchTone::Waiting, format!("Partly updated{when}, more next time{files}"));
     }
-    (WatchTone::Good, format!("Watch last ran{when}{files}"))
+    match count {
+        Some(count) => (WatchTone::Good, format!("{count} · updated{when}")),
+        None => (WatchTone::Good, format!("Updated{when}")),
+    }
 }
 
 #[cfg(test)]
@@ -454,13 +466,13 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                Row::Section("Best match".into()),
+                Row::Section("Top result".into()),
                 Row::Hit(0),
-                Row::Section("Video & audio".into()),
+                Row::Section("Video".into()),
                 Row::Hit(1),
                 Row::Section("Documents".into()),
                 Row::Hit(2),
-                Row::Section("Images".into()),
+                Row::Section("Pictures".into()),
                 Row::Hit(3),
                 Row::WeakToggle { count: 1, shown: false },
             ]
@@ -579,7 +591,7 @@ mod tests {
     fn watch_lines() {
         let now: jiff::Timestamp = "2026-12-14T12:00:00Z".parse().unwrap();
         let mut summary = WatchSummary { state: "never_run".into(), files_indexed: Some(0), ..Default::default() };
-        assert_eq!(watch_line(&summary, now), (WatchTone::Off, "Watch hasn't run yet · 0 files".into()));
+        assert_eq!(watch_line(&summary, now), (WatchTone::Off, "Nothing to search yet. Choose folders".into()));
         summary.state = "idle".into();
         summary.files_indexed = Some(4644);
         summary.last_run = Some(LastRunSummary {
@@ -587,15 +599,15 @@ mod tests {
             finished_at: Some("2026-12-14T11:55:00+00:00".into()),
             ..Default::default()
         });
-        assert_eq!(watch_line(&summary, now), (WatchTone::Good, "Watch last ran 5 min ago · 4,644 files".into()));
+        assert_eq!(watch_line(&summary, now), (WatchTone::Good, "4,644 files · updated 5 min ago".into()));
         summary.last_run.as_mut().unwrap().held = Some(true);
         summary.last_run.as_mut().unwrap().hold_reason =
             Some("thermal=nominal,low_power=False,on_battery=True,cpu_busy_fraction=0.1".into());
         assert_eq!(watch_line(&summary, now).0, WatchTone::Waiting);
-        assert!(watch_line(&summary, now).1.starts_with("Watch paused on battery"));
+        assert!(watch_line(&summary, now).1.starts_with("Updates paused on battery"));
         summary.state = "running".into();
         assert_eq!(watch_line(&summary, now).0, WatchTone::Busy);
-        assert_eq!(hold_reason_words("another Watch slice is using this index"), "waiting for another run to finish");
+        assert_eq!(hold_reason_words("another Watch slice is using this index"), "waiting for another update to finish");
         assert_eq!(hold_reason_words("thermal=serious,low_power=False,on_battery=False"), "paused while the computer cools down");
     }
 }

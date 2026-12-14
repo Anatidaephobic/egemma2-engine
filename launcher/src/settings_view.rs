@@ -31,8 +31,8 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Page::General => "General",
-            Page::Watch => "Watch & folders",
-            Page::Engine => "Engine & server",
+            Page::Watch => "Folders",
+            Page::Engine => "Advanced",
             Page::About => "About",
         }
     }
@@ -159,7 +159,7 @@ impl SettingsView {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(_) => this.watch_message = Some("Saved. Watch uses these settings from its next run.".into()),
+                    Ok(_) => this.watch_message = Some("Saved. The next update uses this.".into()),
                     Err(err) => this.watch_message = Some(format!("Couldn't save: {err}")),
                 }
                 this.reload(cx);
@@ -171,7 +171,7 @@ impl SettingsView {
     fn add_folders(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let folders: Vec<String> = paths.into_iter().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).collect();
         if folders.is_empty() {
-            self.watch_message = Some("Only folders can be watched.".into());
+            self.watch_message = Some("Only folders can be added.".into());
             cx.notify();
             return;
         }
@@ -194,9 +194,9 @@ impl SettingsView {
             multiple: purpose == FolderPurpose::Watch,
             prompt: Some(
                 match purpose {
-                    FolderPurpose::Watch => "Watch",
-                    FolderPurpose::Include => "Include",
-                    FolderPurpose::Exclude => "Exclude",
+                    FolderPurpose::Watch => "Add",
+                    FolderPurpose::Include => "Always search",
+                    FolderPurpose::Exclude => "Never search",
                 }
                 .into(),
             ),
@@ -228,15 +228,15 @@ impl SettingsView {
     fn start_run(&mut self, dry_run: bool, cx: &mut Context<Self>) {
         let client = AppState::client(cx);
         let work = cx.background_executor().spawn(async move { client.start_watch(dry_run) });
-        self.watch_message = Some(if dry_run { "Previewing…".into() } else { "Starting Watch…".into() });
+        self.watch_message = Some(if dry_run { "Checking…".into() } else { "Starting the update…".into() });
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.watch_message = match result {
                     Ok(_) => None,
-                    Err(ApiError::Status { status: 409, .. }) => Some("Watch is already running.".into()),
-                    Err(err) => Some(format!("Couldn't start Watch: {err}")),
+                    Err(ApiError::Status { status: 409, .. }) => Some("An update is already running.".into()),
+                    Err(err) => Some(format!("Couldn't start the update: {err}")),
                 };
                 this.reload(cx);
                 AppState::refresh(cx);
@@ -252,7 +252,7 @@ impl SettingsView {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(err) = result {
-                    this.watch_message = Some(format!("Couldn't stop Watch: {err}"));
+                    this.watch_message = Some(format!("Couldn't stop the update: {err}"));
                 }
                 this.reload(cx);
             });
@@ -336,7 +336,7 @@ impl SettingsView {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.engine_message = Some(match result {
-                    Ok(_) => "The model is unloaded. It loads again on the next search.".into(),
+                    Ok(_) => "Memory freed. The next search takes a few seconds longer.".into(),
                     Err(err) => format!("Couldn't unload: {err}"),
                 });
                 this.reload(cx);
@@ -540,7 +540,7 @@ impl SettingsView {
                     .when_some(self.shortcut_error.clone(), |d, e| d.child(div().text_color(theme.red).text_size(px(12.)).child(e)))
                     .child(setting_row(
                         "Open at login",
-                        Some("Starts this app, and with it egemma2, when you log in."),
+                        Some("Starts this app when you log in."),
                         toggle("login", login_on, theme).on_click(cx.listener(move |this, _, _, cx| this.set_open_at_login(!login_on, cx))),
                         theme,
                     ))
@@ -565,13 +565,13 @@ impl SettingsView {
                 )),
             )
             .child(
-                section("Search defaults", theme)
+                section("Search", theme)
                     .child(setting_row(
-                        "Search in",
-                        Some("Your own files, code folders, or both."),
+                        "Look in",
+                        Some("Code projects are folders with source code, like Git repositories."),
                         segmented(
                             "scope",
-                            &[("personal", "My files"), ("code", "Code"), ("all", "Everything")],
+                            &[("personal", "Everyday files"), ("code", "Code projects"), ("all", "Both")],
                             match settings.scope.as_str() {
                                 "code" => "code",
                                 "all" => "all",
@@ -583,7 +583,7 @@ impl SettingsView {
                         theme,
                     ))
                     .child(setting_row(
-                        "Results",
+                        "Results to show",
                         None,
                         segmented(
                             "count",
@@ -599,15 +599,15 @@ impl SettingsView {
 
     fn render_watch(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let status = match &self.status {
-            Load::Loading => return div().child(heading("Watch & folders", theme)).child(div().pt(px(16.)).text_color(theme.muted).child("Loading…")).into_any_element(),
+            Load::Loading => return div().child(heading("Folders", theme)).child(div().pt(px(16.)).text_color(theme.muted).child("Loading…")).into_any_element(),
             Load::Failed(err) => {
                 let server = AppState::entity(cx).read(cx).server.describe();
                 return div()
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(heading("Watch & folders", theme))
-                    .child(div().text_color(theme.muted).child(format!("Couldn't read Watch's settings: {err}")))
+                    .child(heading("Folders", theme))
+                    .child(div().text_color(theme.muted).child(format!("Couldn't read your folder settings: {err}")))
                     .child(div().text_color(theme.faint).child(server))
                     .into_any_element();
             }
@@ -625,17 +625,17 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(div().flex_1().child(heading("Watch & folders", theme)))
+            .child(div().flex_1().child(heading("Folders", theme)))
             .when(running, |h| {
-                h.child(div().text_color(theme.accent).text_size(px(12.)).child("Running…"))
+                h.child(div().text_color(theme.accent).text_size(px(12.)).child("Updating…"))
                     .child(button("cancel", "Stop", false, theme).on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))))
             })
             .when(!running, |h| {
-                h.child(button("preview", "Preview (dry run)", false, theme).on_click(cx.listener(|this, _, _, cx| this.start_run(true, cx))))
-                    .child(button("run", "Run now", true, theme).on_click(cx.listener(|this, _, _, cx| this.start_run(false, cx))))
+                h.child(button("preview", "Preview", false, theme).on_click(cx.listener(|this, _, _, cx| this.start_run(true, cx))))
+                    .child(button("run", "Update now", true, theme).on_click(cx.listener(|this, _, _, cx| this.start_run(false, cx))))
             });
 
-        let folders = section("Folders", theme)
+        let folders = section("Folders to search", theme)
             .child(
                 div()
                     .flex()
@@ -665,7 +665,7 @@ impl SettingsView {
                             .w(px(110.))
                             .text_size(px(12.))
                             .text_color(if exists { theme.green } else { theme.red })
-                            .child(if exists { "Watching" } else { "Missing" }),
+                            .child(if exists { "Added" } else { "Not found" }),
                     )
                     .child(div().w(px(80.)).text_color(theme.muted).child(files))
                     .child(
@@ -701,20 +701,20 @@ impl SettingsView {
         let rule_rows: Vec<(String, String)> = config
             .allow
             .iter()
-            .map(|p| ("Include".to_string(), p.clone()))
-            .chain(config.deny.iter().map(|p| ("Exclude".to_string(), p.clone())))
+            .map(|p| ("Always".to_string(), p.clone()))
+            .chain(config.deny.iter().map(|p| ("Never".to_string(), p.clone())))
             .collect();
-        let rules = section("Rules", theme)
+        let rules = section("Exceptions", theme)
             .child(div().text_size(px(12.)).text_color(theme.faint).child(
-                "Include a folder Watch skips on its own, or exclude one inside a watched folder. The most specific rule wins.",
+                "Always search a folder that's normally left out, or never search one inside a folder you added. The more specific folder wins.",
             ))
             .children(rule_rows.into_iter().enumerate().map(|(i, (flag, path))| {
                 let note = match rule_status(&path).as_deref() {
-                    Some("outside_roots") => Some("not inside a watched folder"),
+                    Some("outside_roots") => Some("not inside a folder you added"),
                     Some("missing") => Some("folder not found"),
                     _ => None,
                 };
-                let is_include = flag == "Include";
+                let is_include = flag == "Always";
                 let path_owned = path.clone();
                 div()
                     .flex()
@@ -760,27 +760,29 @@ impl SettingsView {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button("add-include", "+ Include folder…", false, theme)
+                        button("add-include", "+ Always search…", false, theme)
                             .on_click(cx.listener(|this, _, window, cx| this.pick_folders(FolderPurpose::Include, window, cx))),
                     )
                     .child(
-                        button("add-exclude", "+ Exclude folder…", false, theme)
+                        button("add-exclude", "+ Never search…", false, theme)
                             .on_click(cx.listener(|this, _, window, cx| this.pick_folders(FolderPurpose::Exclude, window, cx))),
                     ),
             );
 
-        let skipped = section("Skipped by default", theme)
+        let (system_what, apps_what, also_note) = also_search_words();
+        let skipped = section("Also search", theme)
+            .child(div().text_size(px(12.)).text_color(theme.faint).child(also_note))
             .child(setting_row(
-                "System folders",
-                Some("Caches, logs and the operating system's own files."),
+                "System files",
+                Some(system_what),
                 toggle("include-system", include_system, theme).on_click(cx.listener(move |this, _, _, cx| {
                     this.save_config(move |c| set_include(c, "system", !include_system), cx)
                 })),
                 theme,
             ))
             .child(setting_row(
-                "Installed apps",
-                Some("Programs and app bundles."),
+                "Apps",
+                Some(apps_what),
                 toggle("include-apps", include_apps, theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.save_config(move |c| set_include(c, "apps", !include_apps), cx))),
                 theme,
@@ -788,10 +790,10 @@ impl SettingsView {
 
         let minutes = config.max_minutes;
         let on_battery = config.on_battery;
-        let schedule = section("Each run", theme)
+        let schedule = section("Updates", theme)
             .child(setting_row(
-                "Runs last up to",
-                Some("Watch stops after this long and carries on next time."),
+                "Stop each update after",
+                Some("A long update pauses here and picks up next time."),
                 div()
                     .flex()
                     .items_center()
@@ -806,13 +808,13 @@ impl SettingsView {
                 theme,
             ))
             .child(setting_row(
-                "Also run on battery",
+                "Update on battery power",
                 None,
                 toggle("battery", on_battery, theme).on_click(cx.listener(move |this, _, _, cx| this.save_config(move |c| c.on_battery = !on_battery, cx))),
                 theme,
             ))
             .child(div().text_size(px(12.)).text_color(theme.faint).child(
-                "Background runs on a schedule are set up once with `egemma2 watch --setup`. Run now works without it.",
+                BACKGROUND_NOTE,
             ));
 
         let summary = AppState::entity(cx).read(cx).watch.clone();
@@ -824,9 +826,6 @@ impl SettingsView {
                 if let Some(n) = run.files_scanned {
                     parts.push(format!("{} files checked", results::thousands(n)));
                 }
-                if let Some(n) = run.chunks_embedded {
-                    parts.push(format!("{} parts indexed", results::thousands(n)));
-                }
                 if let Some(n) = run.files_quarantined.filter(|n| *n > 0) {
                     parts.push(format!("{n} couldn't be read"));
                 }
@@ -836,17 +835,12 @@ impl SettingsView {
             }
             last_lines.extend(summary.problems.iter().cloned());
         }
-        let last = section("Last run", theme).children(last_lines.into_iter().map(|line| div().text_color(theme.muted).child(line)));
+        let last = section("Last update", theme).children(last_lines.into_iter().map(|line| div().text_color(theme.muted).child(line)));
 
-        let model = section("Index", theme).child(
-            div().text_color(theme.muted).child(match &status.index.model_id {
-                Some(model) => format!(
-                    "{} files · {} parts · model {}",
-                    results::thousands(status.index.files.unwrap_or(0)),
-                    results::thousands(status.index.chunks.unwrap_or(0)),
-                    model
-                ),
-                None => "No index yet. Add a folder and run Watch.".into(),
+        let model = section("Ready to search", theme).child(
+            div().text_color(theme.muted).child(match status.index.files {
+                Some(files) if files > 0 => format!("{} files", results::thousands(files)),
+                _ => "Nothing yet. Add a folder, then choose Update now.".into(),
             }),
         );
 
@@ -870,14 +864,14 @@ impl SettingsView {
         let server = AppState::entity(cx).read(cx).server.clone();
         let health_lines: Vec<String> = match &self.health {
             Some(h) => vec![
-                format!("Model: {}", h.model.clone().unwrap_or_else(|| "–".into())),
+                format!("Search model: {}", h.model.clone().unwrap_or_else(|| "–".into())),
+                match (h.loaded, h.backend.as_deref().filter(|b| !b.is_empty())) {
+                    (true, Some(backend)) => format!("In memory now ({backend})"),
+                    (true, None) => "In memory now".into(),
+                    (false, _) => "Not in memory. It loads on the next search.".into(),
+                },
                 format!(
-                    "{} · {}",
-                    h.backend.clone().unwrap_or_default(),
-                    if h.loaded { "loaded now" } else { "not loaded (loads on the next search)" }
-                ),
-                format!(
-                    "Unloads after {} idle",
+                    "Frees memory after {} without a search",
                     h.idle_unload_seconds.map(|s| format!("{} min", (s / 60.0).round())).unwrap_or_else(|| "–".into())
                 ),
             ],
@@ -887,26 +881,26 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
-            .child(heading("Engine & server", theme))
+            .child(heading("Advanced", theme))
             .child(
-                section("Status", theme)
+                section("Search engine", theme)
                     .children(health_lines.into_iter().map(|l| div().text_color(theme.muted).child(l)))
                     .child(
                         div()
                             .flex()
                             .gap(px(8.))
                             .pt(px(4.))
-                            .child(button("unload", "Unload model now", false, theme).on_click(cx.listener(|this, _, _, cx| this.unload_model(cx))))
-                            .child(button("log", "Show server log", false, theme).on_click(|_, _, cx| {
+                            .child(button("unload", "Free memory now", false, theme).on_click(cx.listener(|this, _, _, cx| this.unload_model(cx))))
+                            .child(button("log", "Show log", false, theme).on_click(|_, _, cx| {
                                 cx.reveal_path(&crate::server::log_path());
                             })),
                     ),
             )
             .child(
-                section("Server", theme)
+                section("Running it", theme)
                     .child(setting_row(
-                        "Start egemma2 automatically",
-                        Some("Runs `egemma2 serve` while this app is open. The model unloads after 5 idle minutes."),
+                        "Start search automatically",
+                        Some("Runs egemma2 in the background while this app is open, and stops it when you quit."),
                         toggle("start-server", start_server, theme).on_click(cx.listener(move |_, _, _, cx| {
                             Settings::update(cx, |s| s.start_server = !start_server);
                             AppState::refresh(cx);
@@ -916,7 +910,7 @@ impl SettingsView {
                     .child(setting_row("Address", None, field(&self.server_url, theme), theme))
                     .child(setting_row(
                         "egemma2 program",
-                        Some("Leave empty to look in PATH and the usual install folders."),
+                        Some("Leave empty to find it automatically."),
                         field(&self.egemma2_path, theme),
                         theme,
                     ))
@@ -938,7 +932,7 @@ impl SettingsView {
             .gap(px(8.))
             .child(heading("About", theme))
             .child(div().text_color(theme.muted).child(format!("egemma2 Launcher {}", env!("CARGO_PKG_VERSION"))))
-            .child(div().text_color(theme.muted).child("Searches what egemma2 Watch has indexed on this computer. Nothing leaves it."))
+            .child(div().text_color(theme.muted).child("Searches inside the files in the folders you choose. Everything stays on this computer."))
             .child(div().text_color(theme.faint).child(format!("Settings file: {}", Settings::path().display())))
     }
 }
@@ -948,18 +942,17 @@ fn job_notice(job: Option<&Job>) -> Option<String> {
     let job = job?;
     let number = |key: &str| job.result.as_ref().and_then(|r| r.get(key)).and_then(|v| v.as_u64()).unwrap_or(0);
     match (job.state.as_str(), job.dry_run) {
-        ("running" | "queued", true) => Some("Previewing…".into()),
-        ("running" | "queued", false) => Some("Watch is running…".into()),
+        ("running" | "queued", true) => Some("Checking…".into()),
+        ("running" | "queued", false) => Some("Updating…".into()),
         ("finished", true) => Some(format!(
-            "Preview: Watch would check {} files here. Nothing was changed.",
+            "Preview: {} files would be checked. Nothing was changed.",
             results::thousands(number("files_scanned"))
         )),
         ("finished", false) => Some(format!(
-            "Done: {} files checked, {} parts indexed.",
-            results::thousands(number("files_scanned")),
-            results::thousands(number("chunks_embedded_pass1"))
+            "Done: {} files checked.",
+            results::thousands(number("files_scanned"))
         )),
-        ("failed", _) => Some(format!("The run failed: {}", job.error.clone().unwrap_or_default())),
+        ("failed", _) => Some(format!("The update didn't finish: {}", job.error.clone().unwrap_or_default())),
         ("cancelled", _) => Some("Stopped.".into()),
         _ => None,
     }
@@ -979,6 +972,37 @@ fn step_minutes(current: f64, up: bool) -> f64 {
         STEPS.iter().position(|s| *s > current).unwrap_or(STEPS.len() - 1)
     });
     if up { STEPS[(i + 1).min(STEPS.len() - 1)] } else { STEPS[i.saturating_sub(1)] }
+}
+
+/// How to keep the index current without the app: a one-time command in a terminal.
+const BACKGROUND_NOTE: &str = if cfg!(target_os = "macos") {
+    "To update in the background, run `egemma2 watch --setup` once in Terminal. Update now works without it."
+} else {
+    "To update in the background, run `egemma2 watch --setup` once in a terminal. Update now works without it."
+};
+
+/// What the "System files" and "Apps" switches cover on this computer, and a note under the
+/// section. The two are independent: turning one on never turns on the other.
+fn also_search_words() -> (&'static str, &'static str, &'static str) {
+    if cfg!(target_os = "macos") {
+        (
+            "macOS's own files in /System, /Library and /usr.",
+            "/Applications, and apps or frameworks inside your folders.",
+            "These are left out unless you turn them on. Each switch covers only what it says.",
+        )
+    } else if cfg!(windows) {
+        (
+            "Windows itself and ProgramData.",
+            "Program Files, Microsoft Store apps and Steam or Xbox games.",
+            "These are left out unless you turn them on. App settings in AppData stay out either way; add an AppData folder under Exceptions to search it.",
+        )
+    } else {
+        (
+            "/usr, /etc, /boot and /lib.",
+            "/opt and Snap packages.",
+            "These are left out unless you turn them on. Each switch covers only what it says.",
+        )
+    }
 }
 
 #[cfg(test)]
