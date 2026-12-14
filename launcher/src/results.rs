@@ -566,6 +566,13 @@ mod tests {
         assert_eq!(relative_time("2026-12-13T12:00:00Z", now).as_deref(), Some("yesterday"));
         assert_eq!(relative_time("2026-12-11T12:00:00", now).as_deref(), Some("3 days ago"));
         assert_eq!(relative_time("not a time", now), None);
+        // The Mac test: the server wrote 05:15:30 UTC and the launcher read it at
+        // 10:15 UTC (07:15 in São Paulo). The same moment written with any offset
+        // gives the same answer.
+        let mac_now: jiff::Timestamp = "2026-12-14T10:15:21Z".parse().unwrap();
+        assert_eq!(relative_time("2026-12-14T05:15:30+00:00", mac_now).as_deref(), Some("5 h ago"));
+        assert_eq!(relative_time("2026-12-14T02:15:30-03:00", mac_now).as_deref(), Some("5 h ago"));
+        assert_eq!(relative_time("2026-12-14T07:14:51-03:00", mac_now).as_deref(), Some("just now"));
     }
 
     #[test]

@@ -169,12 +169,13 @@ def _index_info(db_path: Path) -> dict[str, Any]:
 
     with StoreV2(db_path) as store:
         stats = store.stats()
+        files = int(store._conn.execute(f"SELECT COUNT(*) FROM files WHERE {watch_settings.REAL_FILES}").fetchone()[0])
     return {
         "db_path": str(db_path),
         "exists": True,
         "model_id": stats["model_id"],
         "dim": stats["dim"],
-        "files": stats["files"],
+        "files": files,
         "chunks": stats["chunks"],
         "vectors": stats["vectors"],
     }
@@ -190,7 +191,7 @@ def _folder_counts(db_path: Path, folders: tuple[Path, ...]) -> list[dict[str, A
 
         with sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=5.0) as conn:
             try:
-                rows = conn.execute("SELECT path FROM files").fetchall()
+                rows = conn.execute(f"SELECT path FROM files WHERE {watch_settings.REAL_FILES}").fetchall()
             except sqlite3.OperationalError:
                 rows = []
         for (path,) in rows:

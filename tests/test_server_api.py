@@ -563,3 +563,21 @@ def test_server_stops_its_run_on_shutdown(tmp_path):
         client.post("/v1/watch/run")
     job = app.state.watch_runner.current()
     assert job is not None and job.state == "cancelled"
+
+
+def test_file_counts_skip_folder_summaries(fake_watch, tmp_path):
+    """Watch adds a ".folder_gist" row for a folder of pictures; it isn't a file."""
+    client, _mode, db, _ = fake_watch
+    folder = tmp_path / "pictures"
+    folder.mkdir()
+    with StoreV2(db) as store:
+        store.ensure_compatible("org/model-x", 128)
+        d = store.upsert_directory(str(folder), "pictures", scope="personal")
+        for i, name in enumerate(["a.png", "b.png"]):
+            store.upsert_file(dir_id=d, path=folder / name, dev=1, ino=10 + i, mtime=1.0, size=1, kind="image")
+        store.upsert_file(dir_id=d, path=folder / ".folder_gist", dev=-1, ino=-d, mtime=0.0, size=2, kind="folder")
+    assert client.put("/v1/watch/config", json={"folders": [str(folder)]}).status_code == 200
+    assert client.get("/v1/watch/summary").json()["files_indexed"] == 2
+    status = client.get("/v1/watch/status").json()
+    assert status["index"]["files"] == 2
+    assert status["folders"] == [{"path": str(folder), "exists": True, "files_indexed": 2}]

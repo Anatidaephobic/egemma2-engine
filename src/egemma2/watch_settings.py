@@ -281,6 +281,11 @@ def start_report(
     return report
 
 
+# Watch stores a synthetic ".folder_gist" row (kind "folder") for folders of
+# pictures. It is searchable but is not a file, so counts shown to people skip it.
+REAL_FILES = "kind IS NOT 'folder'"
+
+
 def _files_indexed(db_path: Path) -> Optional[int]:
     if not Path(db_path).is_file():
         return None
@@ -288,7 +293,7 @@ def _files_indexed(db_path: Path) -> Optional[int]:
 
     try:
         with sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=2.0) as conn:
-            return int(conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+            return int(conn.execute(f"SELECT COUNT(*) FROM files WHERE {REAL_FILES}").fetchone()[0])
     except sqlite3.Error:
         return None
 
