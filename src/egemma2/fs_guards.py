@@ -439,6 +439,37 @@ def platform_tables() -> GuardTables:
     return _platform_tables
 
 
+def categories_reached(folder: PathLike, tables: GuardTables | None = None) -> frozenset[str]:
+    """The --include categories a chosen folder would run into: it is, holds or sits in
+    a system tree or an app tree, or it is a whole drive. Path arithmetic only, no I/O.
+    App bundles that turn up inside ordinary folders are not counted here; the run's
+    ``discovery_skips`` report those (see ``left_out_counts``)."""
+    tables = platform_tables() if tables is None else tables
+    folded = tables.fold(folder)
+
+    def touches(tree: PurePath) -> bool:
+        return folded == tree or tree in folded.parents or folded in tree.parents
+
+    reached = set()
+    if any(touches(tree) for tree in tables.system_trees):
+        reached.add("system")
+    if any(touches(tree) for tree in tables.app_trees):
+        reached.add("apps")
+    if folded == tables.flavour(folded.anchor):
+        if tables.volume_system_names:
+            reached.add("system")
+        if tables.volume_app_names or tables.install_names:
+            reached.add("apps")
+    return frozenset(reached)
+
+
+def left_out_counts(skips: dict[str, int] | None) -> dict[str, int]:
+    """How many entries a run skipped per --include category, from its ``discovery_skips``."""
+    skips = skips or {}
+    return {category: sum(int(skips.get(reason, 0)) for reason in reasons)
+            for category, reasons in INCLUDE_REASONS.items()}
+
+
 def normalize_include(
     include: Iterable[str] = (), *, include_system: bool = False, include_apps: bool = False,
 ) -> frozenset[str]:

@@ -290,3 +290,27 @@ def test_real_hard_floor_comes_before_the_container_check(tmp_path):
     assert rules.floor_reason(r"\\wsl$\Ubuntu\home") is None
     assert rules.name_reason(r"\\wsl$\Ubuntu\home") == "virtual_tree"
     assert not rules.is_container(r"\\wsl$\Ubuntu\home")
+
+
+def test_categories_reached_by_a_chosen_folder():
+    mac, linux, win = guards.posix_tables(), guards.linux_tables(), guards.windows_tables(
+        {"SystemRoot": r"C:\Windows", "ProgramData": r"C:\ProgramData", "ProgramFiles": r"C:\Program Files",
+         "ProgramFiles(x86)": r"C:\Program Files (x86)"}, known_folders={})
+    assert guards.categories_reached("/", mac) == {"system", "apps"}
+    assert guards.categories_reached("/Applications", mac) == {"apps"}
+    assert guards.categories_reached("/Applications/Xcode.app/Contents", mac) == {"apps"}
+    assert guards.categories_reached("/System/Library", mac) == {"system"}
+    assert guards.categories_reached("/Users/me/Documents", mac) == set()
+    assert guards.categories_reached("/", linux) == {"system", "apps"}
+    assert guards.categories_reached("/opt", linux) == {"apps"}
+    assert guards.categories_reached("/home/me/Pictures", linux) == set()
+    assert guards.categories_reached("C:\\", win) == {"system", "apps"}
+    assert guards.categories_reached("D:\\", win) == {"system", "apps"}
+    assert guards.categories_reached(r"C:\Program Files\Vendor", win) == {"apps"}
+    assert guards.categories_reached(r"C:\Users\Ana\Documents", win) == set()
+
+
+def test_left_out_counts_group_skips_by_switch():
+    skips = {"system_tree": 4, "app_tree": 2, "system_package": 3, "hidden": 9}
+    assert guards.left_out_counts(skips) == {"system": 4, "apps": 5}
+    assert guards.left_out_counts(None) == {"system": 0, "apps": 0}

@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::api::{ApiError, Health, Job, WatchConfig, WatchStatus};
+use crate::api::{ApiError, FolderCount, Health, Job, LeftOut, WatchConfig, WatchStatus};
 use crate::hotkey::Shortcut;
 use crate::results;
 use crate::settings::Settings;
@@ -617,8 +617,6 @@ impl SettingsView {
         let running = status.running;
         let job: Option<&Job> = status.job.as_ref();
         let config = &status.config;
-        let include_system = config.include.iter().any(|i| i == "system");
-        let include_apps = config.include.iter().any(|i| i == "apps");
         let rule_status = |path: &str| status.rules.iter().find(|r| r.path == path).map(|r| r.status.clone());
 
         let header = div()
@@ -769,24 +767,24 @@ impl SettingsView {
                     ),
             );
 
-        let (system_what, apps_what, also_note) = also_search_words();
-        let skipped = section("Also search", theme)
-            .child(div().text_size(px(12.)).text_color(theme.faint).child(also_note))
-            .child(setting_row(
-                "System files",
-                Some(system_what),
-                toggle("include-system", include_system, theme).on_click(cx.listener(move |this, _, _, cx| {
-                    this.save_config(move |c| set_include(c, "system", !include_system), cx)
-                })),
-                theme,
-            ))
-            .child(setting_row(
-                "Apps",
-                Some(apps_what),
-                toggle("include-apps", include_apps, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| this.save_config(move |c| set_include(c, "apps", !include_apps), cx))),
-                theme,
-            ));
+        let left_out = left_out_rows(&status.folders, &config.include, &status.left_out, &home);
+        let skipped = (!left_out.is_empty()).then(|| {
+            let mut section = section("Left out of your folders", theme).child(
+                div().text_size(px(12.)).text_color(theme.faint).child(LEFT_OUT_NOTE),
+            );
+            for row in left_out {
+                let key = row.key;
+                let on = row.on;
+                section = section.child(setting_row(
+                    row.label,
+                    Some(&row.hint),
+                    toggle(SharedString::from(format!("include-{key}")), on, theme)
+                        .on_click(cx.listener(move |this, _, _, cx| this.save_config(move |c| set_include(c, key, !on), cx))),
+                    theme,
+                ));
+            }
+            section
+        });
 
         let minutes = config.max_minutes;
         let on_battery = config.on_battery;
@@ -852,7 +850,7 @@ impl SettingsView {
             .when_some(notice, |d, m| d.child(div().pt(px(8.)).text_color(theme.accent).child(m)))
             .child(folders)
             .child(rules)
-            .child(skipped)
+            .children(skipped)
             .child(schedule)
             .child(last)
             .child(model)
@@ -981,27 +979,70 @@ const BACKGROUND_NOTE: &str = if cfg!(target_os = "macos") {
     "To update in the background, run `egemma2 watch --setup` once in a terminal. Update now works without it."
 };
 
-/// What the "System files" and "Apps" switches cover on this computer, and a note under the
-/// section. The two are independent: turning one on never turns on the other.
-fn also_search_words() -> (&'static str, &'static str, &'static str) {
+const LEFT_OUT_NOTE: &str = if cfg!(windows) {
+    "Some of your folders hold these. They're skipped unless you turn them on. App settings in AppData stay out either way; add an AppData folder under Exceptions to search it."
+} else {
+    "Some of your folders hold these. They're skipped unless you turn them on."
+};
+
+/// One switch in "Left out of your folders".
+#[derive(Debug, PartialEq)]
+struct LeftOutRow {
+    key: &'static str,
+    label: &'static str,
+    hint: String,
+    on: bool,
+}
+
+/// The System files and Apps switches only make sense for the folders the person picked, so a
+/// switch shows only when a chosen folder holds that kind of file, the last update left some
+/// out, or it is already on (so it can be turned off again).
+fn left_out_rows(
+    folders: &[FolderCount],
+    include: &[String],
+    left_out: &LeftOut,
+    home: &str,
+) -> Vec<LeftOutRow> {
+    let (system_what, apps_what) = left_out_words();
+    [("system", "System files", system_what, left_out.system), ("apps", "Apps", apps_what, left_out.apps)]
+        .into_iter()
+        .filter_map(|(key, label, what, count)| {
+            let on = include.iter().any(|i| i == key);
+            let holders: Vec<String> = folders
+                .iter()
+                .filter(|f| f.exists && f.reaches.iter().any(|r| r == key))
+                .map(|f| results::shorten_path(&f.path, home))
+                .collect();
+            if !on && holders.is_empty() && count == 0 {
+                return None;
+            }
+            let mut hint = match holders.as_slice() {
+                [] if count > 0 => format!("Found inside your folders: {what}."),
+                [] => format!("None of your folders hold {what} right now."),
+                [one] => format!("{one} holds {what}."),
+                [one, rest @ ..] => format!("{one} and {} more hold {what}.", rest.len()),
+            };
+            if count > 0 && !on {
+                let noun = if count == 1 { "item" } else { "items" };
+                hint.push_str(&format!(" The last update skipped {} {noun}.", results::thousands(count)));
+            }
+            if on {
+                hint.push_str(" Included in search.");
+            }
+            Some(LeftOutRow { key, label, hint, on })
+        })
+        .collect()
+}
+
+/// What each switch covers on this computer, in a few words. The two are independent:
+/// turning one on never turns on the other.
+fn left_out_words() -> (&'static str, &'static str) {
     if cfg!(target_os = "macos") {
-        (
-            "macOS's own files in /System, /Library and /usr.",
-            "/Applications, and apps or frameworks inside your folders.",
-            "These are left out unless you turn them on. Each switch covers only what it says.",
-        )
+        ("macOS's own files", "apps and their parts")
     } else if cfg!(windows) {
-        (
-            "Windows itself and ProgramData.",
-            "Program Files, Microsoft Store apps and Steam or Xbox games.",
-            "These are left out unless you turn them on. App settings in AppData stay out either way; add an AppData folder under Exceptions to search it.",
-        )
+        ("Windows's own files", "installed programs and games")
     } else {
-        (
-            "/usr, /etc, /boot and /lib.",
-            "/opt and Snap packages.",
-            "These are left out unless you turn them on. Each switch covers only what it says.",
-        )
+        ("the system's own files", "installed programs")
     }
 }
 
@@ -1015,6 +1056,43 @@ mod tests {
         assert_eq!(step_minutes(5., false), 0.);
         assert_eq!(step_minutes(60., true), 60.);
         assert_eq!(step_minutes(12., true), 20.);
+    }
+
+    fn folder(path: &str, reaches: &[&str]) -> FolderCount {
+        FolderCount { path: path.into(), exists: true, files_indexed: 0, reaches: reaches.iter().map(|r| r.to_string()).collect() }
+    }
+
+    #[test]
+    fn left_out_switches_hide_when_no_folder_needs_them() {
+        let folders = [folder("/home/ana/Documents", &[]), folder("/home/ana/Pictures", &[])];
+        assert!(left_out_rows(&folders, &[], &LeftOut::default(), "/home/ana").is_empty());
+    }
+
+    #[test]
+    fn left_out_switches_show_for_the_folder_that_needs_them() {
+        let folders = [folder("/home/ana/Documents", &[]), folder("/opt", &["apps"])];
+        let rows = left_out_rows(&folders, &[], &LeftOut::default(), "/home/ana");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "apps");
+        assert!(rows[0].hint.starts_with("/opt holds "), "{}", rows[0].hint);
+        assert!(!rows[0].on);
+    }
+
+    #[test]
+    fn left_out_switches_show_for_skipped_items_and_when_on() {
+        let folders = [folder("/home/ana/Code", &[])];
+        let left_out = LeftOut { system: 0, apps: 3 };
+        let rows = left_out_rows(&folders, &["system".into()], &left_out, "/home/ana");
+        assert_eq!(rows.iter().map(|r| r.key).collect::<Vec<_>>(), ["system", "apps"]);
+        assert!(rows[0].on && rows[0].hint.contains("None of your folders"), "{}", rows[0].hint);
+        assert!(rows[1].hint.contains("skipped 3 items"), "{}", rows[1].hint);
+    }
+
+    #[test]
+    fn left_out_switches_ignore_missing_folders() {
+        let mut gone = folder("/Applications", &["apps"]);
+        gone.exists = false;
+        assert!(left_out_rows(&[gone], &[], &LeftOut::default(), "/home/ana").is_empty());
     }
 
     #[test]

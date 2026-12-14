@@ -210,6 +210,19 @@ pub struct FolderCount {
     pub exists: bool,
     #[serde(default)]
     pub files_indexed: u64,
+    /// Which of "system" and "apps" this folder holds or sits inside, on this computer.
+    #[serde(default)]
+    pub reaches: Vec<String>,
+}
+
+/// What the last update (or preview) left out of the chosen folders because the System files
+/// or Apps switch was off. Counts are items: a skipped folder counts once.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LeftOut {
+    #[serde(default)]
+    pub system: u64,
+    #[serde(default)]
+    pub apps: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -246,6 +259,8 @@ pub struct WatchStatus {
     pub job: Option<Job>,
     #[serde(default)]
     pub problems: Vec<String>,
+    #[serde(default)]
+    pub left_out: LeftOut,
 }
 
 #[derive(Deserialize)]

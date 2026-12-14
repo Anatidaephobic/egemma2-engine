@@ -15,7 +15,7 @@ A keyboard-first search window for the files in the folders you choose, built wi
   on hover with a › and opens the Folders page; a Settings button sits at the right (⌘, / Ctrl+,).
 - **Menu bar icon** (macOS) or **tray icon** (Windows) with Search, Settings, Update Now, Quit.
 - **Settings**: General (shortcut, open at login, appearance, where to look), Folders (folders to
-  search, exceptions, the separate System files and Apps switches, updates), Advanced (the search
+  search, exceptions, System files and Apps switches that show up only when one of your folders holds them, updates), Advanced (the search
   engine and how it runs), About.
 
 ## How it talks to egemma2

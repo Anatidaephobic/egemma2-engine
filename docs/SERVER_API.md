@@ -157,12 +157,19 @@ job that reads the file at each run, so later edits from Raycast take effect wit
   "running": false,
   "config_path": "…/watch_config.json", "config_saved": true, "config": {…}, "rules": […],
   "index": {"db_path": "…/index_v2.db", "exists": true, "model_id": "…", "dim": 768, "files": 1520, "chunks": 9031, "vectors": 8800},
-  "folders": [{"path": "/Users/me/Documents", "exists": true, "files_indexed": 1200}],
+  "folders": [{"path": "/Users/me/Documents", "exists": true, "files_indexed": 1200, "reaches": []}],
+  "left_out": {"system": 0, "apps": 14},
   "last_run": {…report…},
   "job": {…job…} ,
   "problems": ["3 files couldn't be read and were set aside."]
 }
 ```
+
+Each folder's `reaches` lists the `--include` categories it runs into by where it is: a whole drive or
+`/` reaches both, `/Applications` or `Program Files` reaches `apps`, `/System` or `C:\Windows` reaches
+`system`, and an ordinary folder reaches none. `left_out` counts what the newest run or finished preview
+skipped per category (`system`: system trees; `apps`: app trees and app bundles found inside your folders),
+so an app can offer those switches only where they apply.
 
 `last_run` is the report every real Watch run writes next to the index (`<db>.watch-report.json`), from the
 CLI, the scheduled job or the server: `{state, trigger, started_at, finished_at, duration_seconds, roots,

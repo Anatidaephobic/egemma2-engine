@@ -521,7 +521,7 @@ def test_run_now_passes_saved_settings_and_index_identity(fake_watch, tmp_path):
     assert args[args.index("--model") + 1] == "org/model-x" and args[args.index("--dim") + 1] == "128"
     status = client.get("/v1/watch/status").json()
     assert status["config_saved"] is True and status["folders"] == [
-        {"path": str(folder), "exists": True, "files_indexed": 0}]
+        {"path": str(folder), "exists": True, "files_indexed": 0, "reaches": []}]
     assert status["index"]["exists"] is True and status["index"]["files"] == 0
 
 
@@ -580,4 +580,5 @@ def test_file_counts_skip_folder_summaries(fake_watch, tmp_path):
     assert client.get("/v1/watch/summary").json()["files_indexed"] == 2
     status = client.get("/v1/watch/status").json()
     assert status["index"]["files"] == 2
-    assert status["folders"] == [{"path": str(folder), "exists": True, "files_indexed": 2}]
+    assert status["folders"] == [{"path": str(folder), "exists": True, "files_indexed": 2, "reaches": []}]
+    assert status["left_out"] == {"system": 0, "apps": 0}

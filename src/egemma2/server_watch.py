@@ -198,10 +198,28 @@ def _folder_counts(db_path: Path, folders: tuple[Path, ...]) -> list[dict[str, A
             for key, prefix in prefixes.items():
                 if _is_under_prefix(path, prefix):
                     counts[key] += 1
+    from .fs_guards import categories_reached
+
     return [
-        {"path": str(folder), "exists": folder.is_dir(), "files_indexed": counts[str(folder)]}
+        {
+            "path": str(folder),
+            "exists": folder.is_dir(),
+            "files_indexed": counts[str(folder)],
+            # The System files / Apps categories this folder runs into, so the app can offer
+            # those switches next to the folder instead of as if it indexed the whole disk.
+            "reaches": sorted(categories_reached(folder)),
+        }
         for folder in folders
     ]
+
+
+def _left_out(job: Any, report: Optional[dict[str, Any]]) -> dict[str, int]:
+    """What the newest run or preview skipped per System files / Apps category."""
+    from .fs_guards import left_out_counts
+
+    if job is not None and job.state == "finished" and isinstance(job.result, dict):
+        return left_out_counts(job.result.get("discovery_skips"))
+    return left_out_counts(((report or {}).get("stats") or {}).get("discovery_skips"))
 
 
 def build_watch_router(
@@ -299,6 +317,7 @@ def build_watch_router(
             "rules": watch_settings.rule_entries(config.folders, config.allow, config.deny),
             "index": _index_info(db),
             "folders": _folder_counts(db, config.folders),
+            "left_out": _left_out(job, report),
             "last_run": report,
             "job": job.to_dict() if job else None,
             "problems": watch_settings.report_problems(report)
