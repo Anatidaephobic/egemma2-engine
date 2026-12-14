@@ -102,7 +102,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      # The same Rust that launcher/rust-toolchain.toml pins (GPUI 0.3 needs 1.100 or newer).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
 
       - uses: Swatinem/rust-cache@v2
         with:

@@ -141,7 +141,6 @@ fn main() {
     app.on_reopen(|cx| window::show_launcher(cx));
     app.run(move |cx: &mut App| {
         let settings = Settings::load();
-        let first_run = !settings.first_run_done;
         cx.set_global(settings);
         let choice = Settings::get(cx).theme;
         Theme::sync(choice, cx);
@@ -196,16 +195,6 @@ fn main() {
             }
         })
         .detach();
-
-        if first_run {
-            if let Err(err) = autostart::set(true) {
-                log::warn!("couldn't turn on open at login: {err:#}");
-            }
-            Settings::update(cx, |s| {
-                s.first_run_done = true;
-                s.open_at_login = true;
-            });
-        }
 
         cx.on_app_quit(|_| async { server::stop_ours() }).detach();
 

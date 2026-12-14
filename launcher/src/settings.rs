@@ -21,10 +21,8 @@ pub struct Settings {
     pub start_server: bool,
     /// The `egemma2` program to start. Empty: look in the usual places.
     pub egemma2_path: String,
-    /// Open the launcher app when you log in.
+    /// Open the launcher app when you log in. Off until you turn it on in Settings.
     pub open_at_login: bool,
-    /// Set once the first launch has turned on open-at-login, so turning it off sticks.
-    pub first_run_done: bool,
     pub theme: ThemeChoice,
     /// personal, code or all.
     pub scope: String,
@@ -39,8 +37,7 @@ impl Default for Settings {
             server_url: api::DEFAULT_BASE_URL.into(),
             start_server: true,
             egemma2_path: String::new(),
-            open_at_login: true,
-            first_run_done: false,
+            open_at_login: false,
             theme: ThemeChoice::System,
             scope: "personal".into(),
             result_count: 40,

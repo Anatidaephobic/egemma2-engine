@@ -45,7 +45,7 @@ cargo run --release
 
 `--background` starts it without opening the search window (this is what open at login uses).
 
-The first run turns on open at login; turn it off in Settings → General.
+Open at login is off until you turn it on in Settings → General.
 
 ## Keys in the search window
 
