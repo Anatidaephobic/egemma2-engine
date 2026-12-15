@@ -3,6 +3,10 @@
 //! The app talks to `egemma2 serve` on 127.0.0.1 and starts it when it isn't running. A global
 //! shortcut opens the search window; a menu bar (macOS) or tray (Windows) icon opens Settings.
 
+// Release builds on Windows are a GUI app, so starting one opens no console window next to it.
+// Debug builds (`cargo run`) keep the console for their log lines.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api;
 mod autostart;
 mod excerpt;
