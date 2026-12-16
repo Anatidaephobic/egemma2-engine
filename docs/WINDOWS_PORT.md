@@ -13,6 +13,8 @@ This branch runs egemma2-engine on Windows (and Linux) with PyTorch. On Apple Si
    uv pip install --reinstall torch torchvision --index-url https://download.pytorch.org/whl/cu130
    ```
    Pick the exact CUDA tag from the selector on pytorch.org.
+
+   **AMD GPU:** install AMD's ROCm build of PyTorch for your card instead. See [AMD GPUs (ROCm)](#amd-gpus-rocm).
 4. Audio and video need ffmpeg on `PATH` (`winget install Gyan.FFmpeg`). Video decoding uses PyAV, which comes with its own ffmpeg.
 5. Optional OCR for screenshots and scanned PDFs: run `uv pip install -e ".[windows-ocr]"`. Then add an OCR language in **Settings > Time & language > Language & region**. If there is no Windows OCR, the extra's RapidOCR (ONNX) is used.
 6. `egemma2 pull` downloads `google/embeddinggemma-2` (about 1.5 GB, bf16, not gated). `egemma2 info` shows the backend, for example `PyTorch 2.15.0 (NVIDIA GeForce RTX …, bfloat16)`.
@@ -169,9 +171,55 @@ To check parity, embed the same few texts, images and audio clips on the Mac and
 
 ## Not done (possible follow-ups)
 
-- An ONNX Runtime backend (`onnx-community/embeddinggemma-2-ONNX`, q8) for machines without an NVIDIA GPU.
+- An ONNX Runtime backend (`onnx-community/embeddinggemma-2-ONNX`, q8) for machines with neither an NVIDIA GPU nor an AMD GPU that ROCm supports (DirectML).
 - Live change notifications (`ReadDirectoryChangesW` / USN journal). Watch stays a scheduled scanner that can resume, as on macOS.
 - An installer, or a PowerToys Command Palette extension as a search front end.
+
+## AMD GPUs (ROCm)
+
+egemma2 runs on Radeon cards with AMD's ROCm build of PyTorch, with no other setup. ROCm uses PyTorch's
+`cuda` device name, so the engine picks the GPU and bf16 by itself. `egemma2 info` shows the ROCm
+version and the card's gfx target (its chip family), for example
+`PyTorch 2.12.0+rocm7.14.1 (Radeon RX 5500 XT, ROCm 7.14, gfx1012, bfloat16)`.
+
+Do this instead of the NVIDIA step above. Install the build for your card's gfx target from AMD's
+multi-arch index. Keep the project in a folder whose path has no spaces.
+
+```powershell
+uv venv --python 3.12
+uv pip install --index-url https://repo.amd.com/rocm/whl-multi-arch/ "torch[device-gfx1012]==2.12.0+rocm7.14.1" "torchvision==0.27.0+rocm7.14.1"
+uv pip install -e ".[windows-ocr]"
+uv run --no-sync egemma2 info
+```
+
+Replace `gfx1012` with your card's target. For example, the RX 5500 XT is `gfx1012` and the RX 5700 XT
+is `gfx1010`. ROCm TheRock's `RELEASES.md` and `SUPPORTED_GPUS.md` list the `device-*` extras. The
+index has Windows wheels for Python 3.11 to 3.13. Afterwards, use `uv run --no-sync`. A plain
+`uv sync` puts back PyPI's torch, which only uses the CPU.
+
+AMD's own release notes list only Windows 11 and RDNA3 and RDNA4 cards. TheRock marks the older RDNA1
+cards as built and tested. It was tested on Windows 10 IoT Enterprise LTSC 21H2 with the Adrenalin
+32.0.21045 driver (Nov 2026).
+
+Measured on a Radeon RX 5500 XT (4 GB, gfx1012) with a Ryzen 3 3100 (Dec 2026), with the model
+loaded for text and images:
+
+| | Texts per second | Images per second | Peak VRAM |
+|---|---|---|---|
+| ROCm bf16 (default) | 126 | 0.9 | about 1.6 GB |
+| ROCm fp32 (`--dtype fp32`) | 88 | 1.0 | about 2.5 GB |
+| CPU fp32, same torch build | 0.56 | about 0.003 | |
+
+RDNA1 cards have no bf16 hardware. torch emulates bf16 at about fp32 speed, and bf16 still uses half
+the memory.
+
+The first GPU load in a new install takes about 45 seconds while the GPU code (HIP kernels) is
+prepared. After that, starting a new process and loading the model takes about 11 seconds. So a
+one-off `egemma2 search` takes about 11 seconds, while `egemma2 serve` (which the launcher uses)
+waits only once.
+
+The ROCm build's CPU path is far slower than PyPI's build. So only use a ROCm install on machines
+where the GPU works.
 
 ## Search in small indexes
 

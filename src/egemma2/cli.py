@@ -101,7 +101,7 @@ def _backend_label() -> str:
         import mlx.core as mx
 
         return f"Apple MLX ({mx.default_device()})"
-    from .engine_torch import pick_device, pick_dtype
+    from .engine_torch import accelerator_name, pick_device, pick_dtype
 
     import torch
 
@@ -110,7 +110,7 @@ def _backend_label() -> str:
         dtype = str(pick_dtype(device)).replace("torch.", "")
     except (RuntimeError, ValueError) as exc:
         return f"PyTorch {torch.__version__} (device error: {exc})"
-    name = torch.cuda.get_device_name(0) if device.startswith("cuda") else device
+    name = accelerator_name(device)
     return f"PyTorch {torch.__version__} ({name}, {dtype})"
 
 

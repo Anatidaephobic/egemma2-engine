@@ -2,7 +2,7 @@
 
 Search your own files by what they mean: documents, code, pictures, audio and video. egemma2 turns each file into a vector with Google's EmbeddingGemma 2 model, keeps them in a SQLite index on your computer, and searches by meaning and by keywords.
 
-It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using PyTorch, on an NVIDIA GPU or the CPU). Support for AMD graphics cards is in progress.
+It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using PyTorch, on an NVIDIA or AMD GPU, or on the CPU).
 
 ## What you get
 
@@ -26,7 +26,7 @@ uv run egemma2 info    # check which backend and device it uses
 To get a global `egemma2` command instead of `uv run egemma2`, run `uv tool install --editable .`.
 
 - **macOS:** Apple Silicon only. It installs MLX and no PyTorch.
-- **Windows:** the default PyTorch is CPU-only. For an NVIDIA GPU, OCR, and other details, see [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md#install-on-windows).
+- **Windows:** the default PyTorch is CPU-only. For an NVIDIA or AMD GPU, OCR, and other details, see [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md#install-on-windows).
 - **Linux:** the default PyTorch is the CUDA build. For a smaller CPU-only install and the extra system packages, see [docs/LINUX.md](docs/LINUX.md#install).
 
 ## Index your files

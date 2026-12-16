@@ -6,6 +6,7 @@ This file holds the details that used to live in the README: how the engine work
 
 - **Apple Silicon (macOS):** uses Apple MLX through `mlx` and `mlx-vlm`. It installs no `torch`, `torchvision` or `torchaudio`.
 - **Windows and Linux:** use PyTorch with transformers. Watch has Windows and Linux versions of its file, power and scheduling code. See [WINDOWS_PORT.md](WINDOWS_PORT.md) and [LINUX.md](LINUX.md) for install steps, what changed and what is still untested on real hardware.
+- **GPUs on PyTorch:** NVIDIA cards run through CUDA and AMD Radeon cards through AMD's ROCm build of PyTorch. Both use PyTorch's `cuda` device, so the engine picks the GPU and bf16 the same way. AMD has been tested on Windows only, on an RX 5500 XT. Setup and speeds are in [WINDOWS_PORT.md](WINDOWS_PORT.md#amd-gpus-rocm).
 
 The engine maps text, code, images, audio, video and mixes of them into one shared 768-dimensional vector space. It loads only the parts of the model a job needs, and it can cut vectors to fewer dimensions (Matryoshka truncation).
 

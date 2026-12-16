@@ -73,4 +73,5 @@ package = true
 testpaths = ["tests"]
 markers = [
     "weights: needs the real EmbeddingGemma 2 weights (and, for MLX, Apple Silicon); CI runs -m 'not weights'",
+    "symlink_fallback: the test handles Windows without symlink rights itself, so a refused symlink is not a skip",
 ]

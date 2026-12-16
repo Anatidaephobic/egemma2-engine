@@ -421,6 +421,7 @@ def test_contexts_stay_case_sensitive_on_posix(tmp_path: Path) -> None:
         assert store.get_contexts_for_path("/data/Notes/a.md") == [("/data/Notes", "Notes")]
 
 
+@pytest.mark.symlink_fallback
 def test_cached_snapshot_needs_weights_and_size_follows_links(monkeypatch, tmp_path: Path) -> None:
     from egemma2.engine_common import cached_model_snapshot, snapshot_size_bytes
 

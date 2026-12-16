@@ -60,6 +60,30 @@ def test_device_and_dtype_choice(monkeypatch: pytest.MonkeyPatch) -> None:
             engine_torch.pick_device("cuda")
 
 
+def test_accelerator_name_tells_rocm_from_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    assert engine_torch.accelerator_name("cpu") == "cpu"
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index=0: "Radeon RX 5500 XT")
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda index=0: SimpleNamespace(gcnArchName="gfx1012:xnack-")
+    )
+    monkeypatch.setattr(torch.version, "hip", "7.14.60850", raising=False)
+    assert engine_torch.accelerator_name("cuda") == "Radeon RX 5500 XT, ROCm 7.14, gfx1012"
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index=0: "NVIDIA GeForce RTX 2060 SUPER")
+    assert engine_torch.accelerator_name("cuda:0") == "NVIDIA GeForce RTX 2060 SUPER"
+
+
+def test_mode_in_constructor_loads_with_device_and_dtype(tiny_path: Path) -> None:
+    eng = engine_torch.EmbeddingEngine(model_id=str(tiny_path), mode="text", device="cpu", dtype="fp32")
+    try:
+        assert eng.is_loaded and eng.device == "cpu" and eng.dtype == torch.float32
+        assert eng.embed_texts(["hello"]).shape[0] == 1
+    finally:
+        eng.unload()
+
+
 def test_text_embeddings_are_unit_mrl_and_batch_invariant(engine) -> None:
     texts = ["hello world", "the cat is a dog", "bom dia gato"]
     batch = engine.embed_texts(texts, task="query")
