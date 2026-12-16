@@ -98,13 +98,26 @@ def is_mpeg_ts_at(dir_fd: _fsio.DirRef, name: str, expected: os.stat_result) -> 
     fd = _fsio.open_at(dir_fd, name, os.O_RDONLY)
     try:
         actual = os.fstat(fd)
-        if (not stat.S_ISREG(actual.st_mode) or _stat_is_dataless(actual)
-                or (actual.st_dev, actual.st_ino, actual.st_mtime_ns, actual.st_ctime_ns, actual.st_size)
-                != (expected.st_dev, expected.st_ino, expected.st_mtime_ns, expected.st_ctime_ns, expected.st_size)):
+        if not stat.S_ISREG(actual.st_mode) or _stat_is_dataless(actual) or _identity(actual) != _identity(expected):
             raise OSError("File changed before transport-stream classification")
         return _is_ts_prefix(os.read(fd, _TS_OFFSETS[-1][-1] + 1))
     finally:
         os.close(fd)
+
+
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    """The fields that show a file is still the one that was approved.
+
+    On Windows ``st_ctime`` is left out. A by-name stat there can read it from
+    the parent directory's index, which NTFS updates lazily, while ``fstat``
+    reads the file's own record, so the two can differ by a tick for a file
+    nobody touched. It is not a sign of new content either: depending on the
+    Python version it is the creation time or a change time that the
+    modification time and size already cover.
+    """
+    if _fsio.IS_WINDOWS:
+        return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
 
 
 def _is_ts_prefix(prefix: bytes) -> bool:
