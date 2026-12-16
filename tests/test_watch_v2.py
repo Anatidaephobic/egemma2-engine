@@ -2244,7 +2244,7 @@ def test_watch_preview_and_index_accept_verified_keynote_but_not_keys(tmp_path, 
         assert store.search_fts("coastal sediment") and not store.search_fts("secretmarker")
 
 
-def test_watch_include_apps_indexes_bundles_and_opt_out_stops_new_work(tmp_path):
+def test_watch_include_apps_indexes_bundles_and_opt_out_removes_them(tmp_path):
     config = _watch_config(tmp_path, max_minutes=0, include=("apps",))
     root = config.roots[0]
     (root / "Tool.app" / "Contents").mkdir(parents=True)
@@ -2263,11 +2263,83 @@ def test_watch_include_apps_indexes_bundles_and_opt_out_stops_new_work(tmp_path)
 
     stats = _run(dataclasses.replace(config, include=()))
     assert stats.discovery_skips.get("system_package") == 1
-    # Like any newly excluded path, an existing file is not treated as deleted (_confirmed_missing).
-    assert {help_md, note} <= paths()
+    # Once discovery has covered the folder above it, a newly excluded file leaves the index.
+    assert stats.files_deleted == 1
+    assert note in paths() and help_md not in paths()
+    with StoreV2(config.db_path) as store:
+        assert not store.search_fts("printer setup") and store.search_fts("seasonal planting")
     (root / "Tool.app" / "Contents" / "new.md").write_text("A newly installed help page about scanner setup.")
     _run(dataclasses.replace(config, include=()))
     assert root / "Tool.app" / "Contents" / "new.md" not in paths()
+    assert help_md not in paths()
+    _run(config)  # Turning apps back on indexes the bundle again.
+    assert {help_md, note, root / "Tool.app" / "Contents" / "new.md"} <= paths()
+
+
+def test_watch_removes_files_once_a_marker_or_deny_rule_excludes_them(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    old, keep = root / "Old", root / "Keep"
+    old.mkdir()
+    keep.mkdir()
+    same = "Identical notes about the river survey and its water samples."
+    (old / "same.md").write_text(same)
+    (keep / "same.md").write_text(same)
+    (old / "only.md").write_text("A unique report on the orchard harvest and cider pressing.")
+    (keep / "plan.md").write_text("A garden plan with raised beds and a compost corner.")
+
+    def indexed():
+        with StoreV2(config.db_path) as store:
+            files = {Path(p) for (p,) in store._conn.execute("SELECT path FROM files WHERE kind != 'folder'")}
+            keys = {k for (k,) in store._conn.execute(
+                "SELECT c.chunk_key FROM chunks c JOIN files f ON f.id=c.file_id WHERE f.path=?",
+                (str(keep / "same.md"),))}
+            return files, keys and all(store.has_vector(k) for k in keys), bool(store.search_fts("orchard"))
+
+    _run(config)
+    files, shared_ok, orchard = indexed()
+    assert {old / "same.md", old / "only.md", keep / "same.md", keep / "plan.md"} <= files and orchard
+
+    (old / ".noindex").touch()
+    stats = _run(config)
+    files, shared_ok, orchard = indexed()
+    assert stats.files_deleted == 2 and not orchard and shared_ok  # The shared vector stays for Keep.
+    assert not files & {old / "same.md", old / "only.md"} and keep / "same.md" in files
+
+    (old / ".noindex").unlink()
+    stats = _run(dataclasses.replace(config, deny=(keep / "plan.md",)))
+    files, shared_ok, orchard = indexed()
+    assert stats.files_deleted == 1 and orchard and shared_ok
+    assert keep / "plan.md" not in files and old / "only.md" in files
+
+
+def test_watch_keeps_excluded_files_until_discovery_finishes(tmp_path):
+    config = _watch_config(tmp_path, max_minutes=0)
+    root = config.roots[0].resolve()
+    marked = root / "zz-marked"
+    marked.mkdir()
+    note = marked / "note.md"
+    note.write_text("Field notes about migrating geese along the northern coast.")
+    for index in range(40):
+        (root / f"dir{index:02}").mkdir()
+    _run(config)
+    (marked / ".noindex").touch()
+
+    class Ticking(_WatchClock):
+        def monotonic(self):
+            self.now += 1.0
+            return self.now
+
+    # A slice that runs out of time mid-walk has no complete coverage to act on.
+    clock = Ticking()
+    stats = _run(dataclasses.replace(config, max_minutes=0.1), clock_fn=clock.monotonic,
+                 sleep_fn=clock.sleep, telemetry_fn=dict)
+    assert stats.timed_out_slice and stats.files_deleted == 0
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(note) is not None
+    assert _run(config).files_deleted == 1
+    with StoreV2(config.db_path) as store:
+        assert store.get_file(note) is None
 
 
 class _DecodingEmbedder(_FakePhaseEmbedder):

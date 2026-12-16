@@ -1,11 +1,12 @@
 """Weight-free tests for conservative Watch reconciliation."""
 
 import errno
+import re
 from pathlib import Path
 
 import numpy as np
 
-from egemma2 import _fsio
+from egemma2 import _fsio, fs_guards
 from egemma2 import _watch_reconcile as reconcile
 from egemma2.store_v2 import ChunkInput, StoreV2
 
@@ -102,3 +103,117 @@ def test_unmounted_volume_revealing_mountpoint_never_deletes_indexed_files(tmp_p
         result = reconcile.review_files(store, root, "personal", "", lambda _: ("complete", {"stamp": stamp}))
         assert result[1:] == (0, 0, True)
         assert store.get_file(fid)
+
+
+def _indexed(store, path, key, text="regional weather notes"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    st = path.stat()
+    store.upsert_vector(key, np.ones(32, dtype=np.float32))
+    directory = store.upsert_directory(path.parent, path.parent.name)
+    fid = store.upsert_file(
+        dir_id=directory, path=path, dev=st.st_dev, ino=st.st_ino, mtime=st.st_mtime, size=st.st_size, kind="doc",
+    )
+    store.replace_file_chunks(fid, [ChunkInput(0, key, "text", body=text)])
+    return fid
+
+
+def _covered(*complete, excluded=(), stamped=()):
+    """Coverage as discovery records it: complete folders carry their stamp, the dataset check too."""
+    def coverage(path):
+        if path in complete:
+            return "complete", {"stamp": reconcile.directory_stamp(_fsio.lstat(path))}
+        if path in stamped:
+            return "excluded", {"stamp": reconcile.directory_stamp(_fsio.lstat(path))}
+        if path in excluded:
+            return "excluded", {}
+        return None
+    return coverage
+
+
+def _review(store, root, coverage, policy, **kwargs):
+    return reconcile.review_files(store, root, "personal", "", coverage, policy=policy, **kwargs)[1:]
+
+
+def test_review_removes_files_a_rule_now_excludes_once_their_folders_are_covered(tmp_path):
+    root = (tmp_path / "root").resolve()
+    docs, cache = root / "docs", root / "cache"
+    with StoreV2(tmp_path / "test.db") as store:
+        denied = _indexed(store, docs / "private.md", "private")
+        kept = _indexed(store, docs / "notes.md", "notes")
+        shared = _indexed(store, cache / "copy.md", "shared")
+        twin = _indexed(store, docs / "twin.md", "shared")
+        (cache / "deep").mkdir()
+        nested = _indexed(store, cache / "deep" / "file.md", "deep")
+        policy = fs_guards.WatchEligibility(root, deny=[docs / "private.md", cache])
+
+        # Without a policy, or before discovery covered the folders, nothing that exists is removed.
+        assert _review(store, root, _covered(root, docs), None) == (0, 0, True)
+        assert _review(store, root, _covered(root), policy) == (2, 1, True)  # cache: refused by name.
+        assert store.get_file(denied) and store.get_file(kept) and store.get_file(twin)
+        assert not store.get_file(shared) and not store.get_file(nested)
+        assert store.has_vector("shared") and not store.has_vector("deep")  # twin.md still uses "shared".
+
+        assert _review(store, root, _covered(root, docs), policy) == (1, 1, True)
+        assert not store.get_file(denied) and store.get_file(kept) and store.get_file(twin)
+        assert not store.has_vector("private") and store.has_vector("notes")
+
+
+def test_review_needs_current_evidence_for_markers_and_datasets(tmp_path):
+    root = (tmp_path / "root").resolve()
+    marked, photos = root / "marked", root / "photos"
+    with StoreV2(tmp_path / "test.db") as store:
+        hidden = _indexed(store, marked / "a.md", "a")
+        shot = _indexed(store, photos / "IMG_0001.md", "b")
+        policy = fs_guards.WatchEligibility(root)
+        coverage = _covered(root, excluded=(marked,), stamped=(photos,))
+
+        # The marker is gone again and the dataset folder changed since discovery looked.
+        stale = _covered(root, excluded=(marked,), stamped=(photos,))
+        (photos / "new.md").write_text("added after the check")
+        assert _review(store, root, lambda p: ("excluded", {"stamp": [0, 0, 0, 0]}) if p == photos else stale(p),
+                       policy) == (0, 0, True)
+        assert store.get_file(hidden) and store.get_file(shot)
+
+        (marked / ".noindex").touch()
+        assert _review(store, root, coverage, policy) == (2, 2, True)
+        assert not store.get_file(hidden) and not store.get_file(shot)
+
+
+def test_review_never_treats_unreachable_paths_as_excluded(tmp_path, monkeypatch):
+    root = (tmp_path / "root").resolve()
+    locked, cloud, inner = root / "locked", root / "cloud", root / "inner"
+    with StoreV2(tmp_path / "test.db") as store:
+        in_locked = _indexed(store, locked / "a.md", "a")
+        in_cloud = _indexed(store, cloud / "b.md", "b")
+        in_inner = _indexed(store, inner / "c.md", "c")
+        pending = _indexed(store, root / "later" / "d.md", "d")
+        policy = fs_guards.WatchEligibility(root, deny=[inner])
+
+        real_lstat = Path.lstat
+
+        def lstat(path):
+            if path == locked:
+                raise PermissionError(errno.EPERM, "not accessible")
+            return real_lstat(path)
+
+        monkeypatch.setattr(Path, "lstat", lstat)
+        monkeypatch.setattr(fs_guards, "is_dataless", lambda path: Path(path) == cloud)
+        coverage = _covered(root, cloud, excluded=(locked, cloud))
+        # Another configured root inside this one decides for itself what is excluded there.
+        assert _review(store, root, coverage, policy, nested=[inner]) == (0, 0, True)
+        assert all(store.get_file(fid) for fid in (in_locked, in_cloud, in_inner, pending))
+        # An interrupted walk (no complete coverage of the root) is not evidence either.
+        assert _review(store, root, lambda p: ("pending", {}) if p == root else None, policy) == (0, 0, True)
+        assert _review(store, root, coverage, policy) == (1, 1, True)
+        assert not store.get_file(in_inner) and store.get_file(in_locked) and store.get_file(in_cloud)
+
+
+def test_every_skip_reason_is_either_a_rule_or_unavailable():
+    source = Path(fs_guards.__file__).read_text(encoding="utf-8")
+    reasons = set(re.findall(r'(?:return|yield) \(?"([a-z_]+)"', source))
+    reasons |= set(re.findall(r'else "([a-z_]+)"', source))
+    assert {"denied", "noindex", "symlink", "dataless", "unverified_iwork", "container_root"} <= reasons
+    assert not fs_guards.EXCLUSION_REASONS & fs_guards.UNAVAILABLE_REASONS
+    # A new reason must be sorted into one of the two, or review would silently keep its files.
+    assert reasons <= fs_guards.EXCLUSION_REASONS | fs_guards.UNAVAILABLE_REASONS, reasons
