@@ -56,6 +56,8 @@ function Run([string]$Exe, [string[]]$Arguments) {
 
 function Ask([string]$Question) {
     if ($Yes) { return $true }
+    # With no one at the keyboard (input redirected), don't wait for an answer: treat it as no.
+    try { if ([Console]::IsInputRedirected) { return $false } } catch { }
     try { $answer = Read-Host "$Question [Y/n]" } catch { return $false }
     return ($answer -eq "" -or $answer -match "^[Yy]")
 }
