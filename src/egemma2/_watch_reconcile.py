@@ -108,7 +108,7 @@ def _confirmed_gone(
             return False
         child = current / name
         try:
-            child_st = child.lstat()
+            child_st = _fsio.lstat(child)  # Live folder times on Windows, as discovery stamps them.
         except FileNotFoundError:
             try:
                 return covered[1].get("stamp") == directory_stamp(_fsio.lstat(current))
