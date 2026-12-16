@@ -211,7 +211,9 @@ text and images:
 
 RDNA1 has no bf16 hardware; torch emulates it at about fp32 speed, and bf16 still halves the
 memory. The first GPU load in a new install takes about 45 seconds while HIP kernels are prepared;
-later loads take a few seconds. The ROCm wheel's CPU path uses OpenBLAS and is far slower than the
+after that, starting a new process and loading the model takes about 11 seconds, so a one-off
+`egemma2 search` takes about 11 seconds while `egemma2 serve` (what the launcher uses) pays it once.
+The ROCm wheel's CPU path uses OpenBLAS and is far slower than the
 PyPI build, so keep a ROCm install for machines where the GPU works.
 
 ## Search in small indexes
