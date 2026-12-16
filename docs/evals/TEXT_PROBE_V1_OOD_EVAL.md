@@ -6,9 +6,9 @@
 - **Default runtime behavior (`text_probe.py`):**
   - `MIN_PROSE_TOKENS = 5` + **short-text confidence scaling** (`BAYESIAN_PRIOR_TOKENS = 6.0`, $T_{\text{len}}(n) = \sqrt{1 + 6/n}$)
   - Unicode `NFC` normalization (`normalize_text_nfc`) in `embed_texts`, `embed_items`, `classify_text`, and training extraction
-  - Input tokens untouched by default (`mask_social_wrappers=False`); opt-in `--mask-social` / `mask_social_wrappers=True` when you want `RT`/@mention/URL/#hashtag tokens excluded from `L02` pooling
+  - Input tokens are left as they are by default (`mask_social_wrappers=False`). Turn on `--mask-social` / `mask_social_wrappers=True` if you want `RT`/@mention/URL/#hashtag tokens left out of `L02` pooling
 - **Results JSON:** [`docs/evals/v1/text_probe_v1_ood.json`](v1/text_probe_v1_ood.json) · **Baselines:** [`v1.3`](v1/text_probe_v1_3_ood_baseline.json), [`v1.2`](v1/text_probe_v1_2_ood_baseline.json), [`v1.1`](v1/text_probe_v1_1_ood_baseline.json), [`v1.0`](v1/text_probe_v1_0_ood_baseline.json) · **Runner:** [`scripts/eval_text_probe_ood.py`](../../scripts/eval_text_probe_ood.py)
-- **Runtime across all 4 OOD suites + opt-in `--mask-social` check (`3,800+` evaluations + 48-file repo scan):** **`29.33 s`**, peak MLX memory **`521.27 MB`**
+- **Run time for all 4 OOD suites + the opt-in `--mask-social` check (`3,800+` evaluations + 48-file repo scan):** **`29.33 s`**, peak MLX memory **`521.27 MB`**
 
 ---
 
@@ -36,7 +36,7 @@
 | `no_punct_lower` | 400 | `97.50%` (`98.70%`) | `98.25%` (`98.93%`) | `98.25%` (`98.93%`) | `0` code/noise FPs |
 | `diacritic_stripped` (overall / `pt`) | 400 / 40 | `95.50%` / `82.50%` | **`97.50%` / `97.50%`** | **`97.50%` / `97.50%`** | `pt` `+15.0%` vs v1.0 |
 | `ocr_noise_8pct` | 400 | `86.75%` (`97.69%`) | `92.25%` (`97.28%`) | **`92.25%` (`97.53%`)** | — |
-| `social_wrapper` (`mask=False` / opt-in `--mask-social`) | 400 | — | `28.25%` (`38.29%`) | `28.25%` / **`97.25%`** opt-in | Opt-in eliminates all `70` code/noise FPs |
+| `social_wrapper` (`mask=False` / opt-in `--mask-social`) | 400 | — | `28.25%` (`38.29%`) | `28.25%` / **`97.25%`** opt-in | Opt-in removes all `70` code/noise FPs |
 | `all_caps` | 400 | `82.50%` (`99.06%`) | `96.50%` (`98.17%`) | **`96.50%` (`98.41%`)** | — |
 | `sib200` 14 unseen `other_lang` | 420 | `100.0%` (`0` FPs) | `99.76%` (`0` FPs) | `99.76%` (**`0` FPs**) | **`0/420` confident FPs** |
 | `massive_scenario` 11 unseen `other_lang` | 440 | `96.14%` (`13` FPs) | `96.14%` (`9` FPs) | **`96.14%` (`7` FPs)** | **`1.59%`** conf FP rate |
@@ -57,8 +57,8 @@
 | **`fr`** (`french`) | 60 | **`100.0%`** | `100.0%` | `100.0%` / **`100.0%`** | **0** | — |
 | **`it`** (`italian`) | 60 | **`98.3%`** | `98.3%` | `98.3%` / `98.3%` | 1 | `6× @user` tweet (`0` conf errs with `--mask-social`) |
 | **`ar`** (`arabic`) | 60 | `93.3%` | `95.0%` | `93.3%` / **`100.0%`** | **0** | 3 fan tweets use Persian `گ`/`ی` |
-| `de` (`german`) | 60 | `86.7%` | `86.7%` | `86.7%` / `94.2%` | 3 | Mislabeled English tweets in `german` split |
-| `hi` (`hindi`) | 60 | `50.0%` | `55.0%` | `53.3%` / `68.8%` | 10 | Romanized Hinglish + English tweets in `hindi` split |
+| `de` (`german`) | 60 | `86.7%` | `86.7%` | `86.7%` / `94.2%` | 3 | The `german` split has English tweets with the wrong label |
+| `hi` (`hindi`) | 60 | `50.0%` | `55.0%` | `53.3%` / `68.8%` | 10 | The `hindi` split has Hinglish in Latin letters + English tweets |
 | **Overall** | **480** | **`90.8%`** | **`91.9%`** | `91.3%` / **`96.8%`** | **14** | Without `hi`: **`96.7%` acc**, **`99.0%` conf. prec** |
 
 ### Body-Token Length Calibration (`n = 1,138` tweets + short commands)
@@ -76,9 +76,9 @@
 ## Suite B, C & D Highlights
 
 - **Suite B (`no_punct_lower` `98.25%`, `clean_ref` `98.00%`, `diacritic_stripped` `97.50%`, `all_caps` `96.50%`, `ocr_noise_8pct` `92.25%`):**
-  - Default unmasked `social_wrapper` is `28.25%` (`conf_cov 39.75%`) because ~14 English/URL boilerplate tokens outweigh ~5 command tokens; opt-in `mask_social_wrappers=True` achieves **`97.25%` acc (`98.42%` conf. prec, `0` code/noise FPs)**.
+  - By default (no masking), `social_wrapper` scores `28.25%` (`conf_cov 39.75%`). This is because ~14 English/URL boilerplate tokens outweigh ~5 command tokens. With the opt-in `mask_social_wrappers=True`, it reaches **`97.25%` acc (`98.42%` conf. prec, `0` code/noise FPs)**.
 - **Suite C (`Davlan/sib200` 14 unseen languages, `n = 420`):** `419/420` (`99.76%`) `other_lang`, **`0/420` confident FPs**.
 - **Suite D (`Bilingual`, `Prefix Parity`, `Repo Scan`):**
   - Bilingual (`12` docs, `50/50` & `80/20` across `en+pt`, `en+es`, `en+ja`, `fr+de`, `es+pt`, `en+zh`): **`12/12` exact tag sets**, **`0/12`** `is_pure_english_prose` false passes.
-  - Adversarial prefix & mid-pass parity (`20` OOD texts): `19/20` prefix invariance; **`20/20`** standalone vs mid-pass parity (**`max_prob_delta = 0.000025`**).
+  - Tricky prefixes & mid-pass parity (`20` OOD texts): `19/20` gave the same result with a prefix added; **`20/20`** matched between a standalone run and a mid-pass run (**`max_prob_delta = 0.000025`**).
   - Whole-disk repo scan (`48` files in `3,444.2 ms`): `.md` `8/8 en`, `.json` `17/17 code`, `.toml` `1/1 code`, `.py` `22/22 code` (`20` `source_code`, `2` `config`).
