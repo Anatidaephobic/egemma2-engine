@@ -81,8 +81,16 @@ def _skip_without_symlink_rights(request, monkeypatch):
         try:
             real_symlink(src, dst, target_is_directory, dir_fd=dir_fd)
         except OSError as exc:
-            if getattr(exc, "winerror", None) == _ERROR_PRIVILEGE_NOT_HELD:
+            if getattr(exc, "winerror", None) == _ERROR_PRIVILEGE_NOT_HELD and not _called_from_pytest():
                 pytest.skip("symlinks need Developer Mode or admin on Windows")
             raise
 
     monkeypatch.setattr(os, "symlink", symlink)
+
+
+def _called_from_pytest() -> bool:
+    """pytest's tmp_path makes a "current" symlink and ignores failure; let it see the real error."""
+    frame = sys._getframe(2)
+    while frame is not None and frame.f_globals.get("__name__") in ("pathlib", "pathlib._local", "pathlib._abc"):
+        frame = frame.f_back
+    return frame is not None and str(frame.f_globals.get("__name__", "")).startswith("_pytest")
