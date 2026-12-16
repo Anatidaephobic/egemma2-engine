@@ -75,6 +75,15 @@ def test_accelerator_name_tells_rocm_from_cuda(monkeypatch: pytest.MonkeyPatch) 
     assert engine_torch.accelerator_name("cuda:0") == "NVIDIA GeForce RTX 2060 SUPER"
 
 
+def test_mode_in_constructor_loads_with_device_and_dtype(tiny_path: Path) -> None:
+    eng = engine_torch.EmbeddingEngine(model_id=str(tiny_path), mode="text", device="cpu", dtype="fp32")
+    try:
+        assert eng.is_loaded and eng.device == "cpu" and eng.dtype == torch.float32
+        assert eng.embed_texts(["hello"]).shape[0] == 1
+    finally:
+        eng.unload()
+
+
 def test_text_embeddings_are_unit_mrl_and_batch_invariant(engine) -> None:
     texts = ["hello world", "the cat is a dog", "bom dia gato"]
     batch = engine.embed_texts(texts, task="query")

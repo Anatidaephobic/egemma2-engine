@@ -64,3 +64,25 @@ def _no_real_priority_or_keep_awake(monkeypatch):
     monkeypatch.setattr(priority, "_default_lowerer", fake_lowerer)
     monkeypatch.setattr(catch_up, "keep_awake", fake_keep_awake)
     return calls
+
+
+_ERROR_PRIVILEGE_NOT_HELD = 1314
+
+
+@pytest.fixture(autouse=True)
+def _skip_without_symlink_rights(request, monkeypatch):
+    """Windows lets a user make symlinks only with Developer Mode on or as admin. Without that, a test
+    that needs a symlink is skipped instead of failing. Tests marked symlink_fallback handle it themselves."""
+    if sys.platform != "win32" or request.node.get_closest_marker("symlink_fallback"):
+        return
+    real_symlink = os.symlink
+
+    def symlink(src, dst, target_is_directory=False, *, dir_fd=None):
+        try:
+            real_symlink(src, dst, target_is_directory, dir_fd=dir_fd)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == _ERROR_PRIVILEGE_NOT_HELD:
+                pytest.skip("symlinks need Developer Mode or admin on Windows")
+            raise
+
+    monkeypatch.setattr(os, "symlink", symlink)

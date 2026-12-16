@@ -246,13 +246,14 @@ class EmbeddingEngine(EngineBase):
     BACKEND_NAME = "PyTorch"
 
     def __init__(self, *args: Any, device: Optional[str] = None, dtype: Optional[str] = None, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+        # Set before the base __init__: it calls load() right away when given a mode.
         self._device_pref = device
         self._dtype_pref = dtype
         self.device: Optional[str] = None
         self.dtype: Any = None
         self._forward_params: frozenset[str] = _KNOWN_INPUT_KEYS
         self._hooks: list[Any] = []
+        super().__init__(*args, **kwargs)
 
     # --- probe taps -----------------------------------------------------------
 
