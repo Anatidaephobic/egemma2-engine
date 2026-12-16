@@ -29,7 +29,7 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
 | `src/egemma2/mcp_server.py` | Read-only stdio retrieval over the v0.2 index: `search` and `get_context`; separate from HTTP. |
 | `src/egemma2/assets/` | Frozen `.npz` probe weights (`audio_lid_probe.npz`, `audio_lid_probe_v2.npz`, `audio_lid_probe_v3.npz`, `text_lid_probe_v1.npz`, `text_role_probe_v1.npz`). |
 | `scripts/` | Colab training scripts (`colab_train_*.py`), OOD/multilingual evals (`eval_*.py`), HF bundle builder (`build_hf_text_probe_bundle.py`), `mlx_parity_ref.npz`, `probe_audio_batch.py`. |
-| `docs/` | `DESIGN_V02.md` (v0.2 spec), `SERVER_API.md` (HTTP routes for local clients), `AUDIO_PROBE_V2_PLAN.md`, JSON training reports, and `docs/evals/`. |
+| `docs/` | `DESIGN_V02.md` (v0.2 spec), `TECHNICAL.md` (commands, probes, Watch, SDK), `SERVER_API.md` (HTTP routes for local clients), `AUDIO_PROBE_V2_PLAN.md`, JSON training reports, and `docs/evals/`. |
 | `tests/` | Weight-free suite plus the Apple Silicon hardware group (`test_v02_mlx_e2e.py`, `test_engine.py`). |
 | `archive/trust_pilot/` | Frozen historical experiment; excluded by `pyproject.toml` (`testpaths = ["tests"]`). Do not modify unless asked. |
 
@@ -90,4 +90,4 @@ Project manifest for AI coding agents working in `egemma2-engine` (v0.2.0).
 - `egemma2 watch --setup --dry-run --json` prints a setup plan without applying it. On macOS non-dry setup compiles the helper; signing, Full Disk Access, and LaunchAgent installation are manual. On Windows and Linux it writes the task XML or the systemd user units but never registers or enables them. Do not bootstrap a job or leave `serve`, `mcp`, or `watch` running after ad-hoc checks.
 - Preserve the weight-free import path: top-level SDK imports must not load an embedding model, start a helper, or open an index. Keep package version, MCP server version, and helper bundle version aligned. When building a wheel, verify `egemma2/swift/Egemma2Helper.swift` and `egemma2/assets/*.npz` are present.
 
-See [`docs/DESIGN_V02.md`](docs/DESIGN_V02.md) for the architecture and [`README.md`](README.md) for CLI and MCP examples.
+See [`docs/DESIGN_V02.md`](docs/DESIGN_V02.md) for the architecture and [`docs/TECHNICAL.md`](docs/TECHNICAL.md) for CLI and MCP examples.
