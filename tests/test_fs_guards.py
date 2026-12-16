@@ -52,6 +52,33 @@ def test_transport_stream_signatures(tmp_path, offsets, expected):
     assert guards.is_mpeg_ts(stream) is expected
 
 
+def _with_ctime(info, ctime_ns):
+    fields = list(info[:10])
+    fields[9] = ctime_ns // 1_000_000_000
+    return os.stat_result(fields, {"st_mtime_ns": info.st_mtime_ns, "st_ctime_ns": ctime_ns})
+
+
+@pytest.mark.parametrize(("windows", "expected"), [(True, True), (False, None)])
+def test_transport_stream_at_ignores_a_stale_windows_ctime(tmp_path, windows, expected):
+    stream = tmp_path / "clip.ts"
+    data = bytearray(377)
+    for offset in (0, 188, 376):
+        data[offset] = 0x47
+    stream.write_bytes(data)
+    # A by-name stat on Windows can carry a ctime a tick off from the handle's.
+    stale = _with_ctime(os.stat(stream), os.stat(stream).st_ctime_ns - 1_000_000)
+    with guards._fsio.opened_dir(tmp_path) as fd, patch.object(guards._fsio, "IS_WINDOWS", windows):
+        if expected is None:
+            with pytest.raises(OSError, match="changed before"):
+                guards.is_mpeg_ts_at(fd, stream.name, stale)
+        else:
+            assert guards.is_mpeg_ts_at(fd, stream.name, stale) is expected
+            grown = os.stat_result(stale[:6] + (stale.st_size + 1,) + stale[7:],
+                                   {"st_mtime_ns": stale.st_mtime_ns, "st_ctime_ns": stale.st_ctime_ns})
+            with pytest.raises(OSError, match="changed before"):
+                guards.is_mpeg_ts_at(fd, stream.name, grown)
+
+
 def test_transport_stream_missing_and_symlink_are_not_opened(tmp_path):
     missing = tmp_path / "missing.ts"
     link = tmp_path / "link.ts"
