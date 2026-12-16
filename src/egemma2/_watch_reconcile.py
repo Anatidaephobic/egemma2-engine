@@ -1,15 +1,19 @@
-"""Conservative, bounded Watch reconciliation. Not-seen is not deletion evidence."""
+"""Conservative, bounded Watch reconciliation. Not-seen is not deletion evidence.
+
+A file is removed when it is confirmed missing, or when a rule now excludes it and
+discovery covered the folders above it. Shared vectors stay while anything uses them.
+"""
 
 from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from . import _fsio
+from . import _fsio, _iwork, fs_guards
 from .fs_guards import _stat_is_dataless
 from .store_v2 import StoreV2, sqlite_int
 
@@ -55,26 +59,56 @@ def move_file(
 _Coverage = Callable[[Path], tuple[str, dict[str, Any]] | None]
 
 
-def _confirmed_missing(path: Path, root: Path, coverage: _Coverage, indexed_device: int) -> bool:
-    """Walk toward the old path. Only trust ENOENT under a still-covered parent."""
-    current = root
-    covered = coverage(current)
-    if covered is None or covered[0] != "complete":
+def _excluded(
+    policy: fs_guards.WatchEligibility | None, path: Path, st: os.stat_result,
+    parent: os.stat_result | None, *, markers: bool,
+) -> bool | None:
+    """True if a rule refuses ``path`` now, False if it is eligible, None if that can't be told."""
+    if policy is None:
         return False
+    iwork = parent is not None and path.suffix.lower() in _iwork.EXTENSIONS
+    if parent is None:
+        reason, _ = policy.check(path)
+    else:
+        reason, _ = policy.check(path, stat_result=st, parent_stat=parent, markers=markers, probe_iwork=iwork)
+    if reason is None:
+        return False
+    if iwork and reason in {"path_rule", "unverified_iwork"}:
+        return None  # The format check, not a location rule: a document can fail it for many reasons.
+    return True if reason in fs_guards.EXCLUSION_REASONS else None
+
+
+def _confirmed_gone(
+    path: Path, root: Path, coverage: _Coverage, indexed_device: int,
+    policy: fs_guards.WatchEligibility | None = None, memo: dict[Path, bool | None] | None = None,
+) -> bool:
+    """Walk toward an indexed path: true if it is missing or excluded, with authoritative evidence.
+
+    Missing: ENOENT under a parent whose complete coverage still matches it. Excluded: a rule
+    refuses the path, or a folder above it, now, and every folder above that one is covered.
+    An interrupted walk, an error, another volume or a cloud placeholder is never evidence.
+    """
+    current = root
     try:
         st = current.lstat()
     except OSError:
         return False  # Missing roots and inaccessible volumes are never authoritative.
     device = st.st_dev
-    if sqlite_int(device) != indexed_device or covered[1].get("stamp", [])[:2] != directory_stamp(st)[:2]:
+    if sqlite_int(device) != indexed_device:
         return False  # An unmounted volume may expose an ordinary directory at the mount point.
-    for name in path.relative_to(root).parts:
+    covered = coverage(current)
+    if covered is not None and covered[0] == "excluded":
+        return bool(_excluded(policy, current, st, None, markers=True))
+    if covered is None or covered[0] != "complete" or covered[1].get("stamp", [])[:2] != directory_stamp(st)[:2]:
+        return False
+    parts = path.relative_to(root).parts
+    for depth, name in enumerate(parts, 1):
         if (not stat.S_ISDIR(st.st_mode) or st.st_dev != device
                 or _stat_is_dataless(st)):
             return False
         child = current / name
         try:
-            st = child.lstat()
+            child_st = _fsio.lstat(child)  # Live folder times on Windows, as discovery stamps them.
         except FileNotFoundError:
             try:
                 return covered[1].get("stamp") == directory_stamp(_fsio.lstat(current))
@@ -82,11 +116,26 @@ def _confirmed_missing(path: Path, root: Path, coverage: _Coverage, indexed_devi
                 return False
         except OSError:
             return False
-        current = child
-        covered = coverage(current)
-        if covered is None or covered[0] != "complete":
-            return False
-    return False  # Still exists, even if newly excluded or unsupported.
+        child_covered = coverage(child) if stat.S_ISDIR(child_st.st_mode) else None
+        complete = child_covered is not None and child_covered[0] == "complete"
+        # Markers only for a folder discovery didn't finish: a complete one had none then,
+        # and a marker added since changes the folder, so the next pass catches it.
+        if complete and depth < len(parts) and memo is not None and child in memo:
+            verdict = memo[child]  # Folders shared by the files of one review page.
+        else:
+            verdict = _excluded(policy, child, child_st, st, markers=stat.S_ISDIR(child_st.st_mode) and not complete)
+            if complete and memo is not None:
+                memo[child] = verdict
+        if verdict is not False:
+            return bool(verdict)
+        if depth == len(parts):
+            return False  # Still there and still eligible (or an unsupported kind).
+        if not complete:
+            # A folder that the media dataset check excluded, unchanged since then.
+            return (policy is not None and child_covered is not None and child_covered[0] == "excluded"
+                    and child_covered[1].get("stamp") == directory_stamp(child_st))
+        current, st, covered = child, child_st, child_covered
+    return False
 
 
 def remember_file_vectors(store: StoreV2, file_id: int) -> None:
@@ -113,10 +162,17 @@ def collect_vectors(store: StoreV2, *, limit: int = 128) -> tuple[int, bool]:
 def review_files(
     store: StoreV2, root: Path, scope: str, after: str, coverage: _Coverage, *, limit: int = 64,
     stale_gist: Callable[[int, Path, int], bool] | None = None,
+    policy: fs_guards.WatchEligibility | None = None, nested: Sequence[Path | str] = (),
 ) -> tuple[str, int, int, bool]:
-    """Review a keyset page after moves; return cursor, deletions, GC count, and EOF."""
+    """Review a keyset page after moves; return cursor, deletions, GC count, and EOF.
+
+    With ``policy``, files that its rules now exclude are removed too. Files under a
+    ``nested`` root (another configured root inside this one) are only removed here
+    when missing: that root's own rules decide whether they are excluded.
+    """
     # Stored paths join with the native separator; the range is every path under it.
     prefix = str(root).rstrip(os.sep) + os.sep
+    inner = tuple(os.path.normcase(str(p).rstrip(os.sep) + os.sep) for p in nested)
     rows = store._conn.execute(
         "SELECT id, path, kind, dev, CASE WHEN kind='folder' THEN json_extract(info_json, '$.watch_dev') END "
         "FROM files WHERE path>=? AND path<? AND path>? AND scope=? "
@@ -124,12 +180,14 @@ def review_files(
         (prefix, prefix[:-1] + chr(ord(os.sep) + 1), after, scope, limit),
     ).fetchall()
     deleted = pruned = 0
+    memo: dict[Path, bool | None] = {}
     for fid, name, kind, dev, gist_device in rows:
         after = name
         actual = Path(name)
         if kind == "folder":  # Virtual .folder_gist has no corresponding directory entry.
             actual, dev = actual.parent, gist_device
-        if not _confirmed_missing(actual, root, coverage, dev) and not (
+        rules = None if os.path.normcase(name).startswith(inner) else policy
+        if not _confirmed_gone(actual, root, coverage, dev, rules, memo if rules is policy else None) and not (
             kind == "folder" and dev is not None and stale_gist and stale_gist(fid, actual, dev)
         ):
             continue

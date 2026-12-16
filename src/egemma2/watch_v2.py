@@ -19,7 +19,7 @@ from importlib.metadata import version
 from itertools import islice, product
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
-from typing import Any, Callable, Iterator, Optional, Protocol, Sequence
+from typing import Any, Callable, Iterable, Iterator, Optional, Protocol, Sequence
 from weakref import finalize
 
 import numpy as np
@@ -649,14 +649,20 @@ def _discovered_file(
     ), moved
 
 
+def _nested_roots(root: str, roots: Iterable[str]) -> list[str]:
+    """Other configured roots inside ``root``; their own rules decide what is excluded there."""
+    return [other for other in roots if other != root and Path(other).is_relative_to(root)]
+
+
 def _review_root(
     store: StoreV2, state: WatchState, scan: RootScan,
     *, stale_gist: Callable[[int, Path, int], bool] | None = None,
+    policy: fs_guards.WatchEligibility | None = None, nested: Sequence[str] = (),
 ) -> tuple[int, int]:
     with state.review_transaction(scan):
         cursor, deleted, pruned, done = _watch_reconcile.review_files(
             store, Path(scan.root), scan.scope, state.review_after(scan) or "",
-            lambda p: state.coverage(scan, str(p)), stale_gist=stale_gist,
+            lambda p: state.coverage(scan, str(p)), stale_gist=stale_gist, policy=policy, nested=nested,
         )
         state.set_review_after(scan, cursor)
         if done:
@@ -713,6 +719,7 @@ def scan_and_reconcile(
             while True:
                 cursor, n, g, done = _watch_reconcile.review_files(
                     store, Path(scan.root), scope, cursor, lambda p: state.coverage(scan, str(p)),
+                    policy=policies[scan.root], nested=_nested_roots(scan.root, policies),
                 )
                 deletes += n
                 pruned += g
@@ -2080,7 +2087,10 @@ def run_watch_slice(
                     if not state.is_reviewed(scan):
                         if not _ready():
                             return stats
-                        deleted, pruned = _review_root(store, state, scan, stale_gist=partial(_stale_gist, scan))
+                        deleted, pruned = _review_root(
+                            store, state, scan, stale_gist=partial(_stale_gist, scan),
+                            policy=policies[scan.root], nested=_nested_roots(scan.root, policies),
+                        )
                         stats.files_deleted += deleted
                         stats.orphans_pruned += pruned
                 with store._conn:

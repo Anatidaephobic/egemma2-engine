@@ -193,7 +193,7 @@ The plain-text output says how many were skipped and which flag lifts them.
 - `--deny PATH` keeps one out.
 - The most specific `--allow` or `--deny` entry wins. A tie goes to deny. Rules that match inside an allowed folder still apply.
 - Nothing lifts the hard floor: Watch's own database and state, device paths, links, pipes, cloud placeholders and other mounted volumes.
-- Taking a flag away stops new indexing there. It does not remove files that are already indexed.
+- Taking a flag away, adding a `--deny` entry or a `.noindex` file, or moving files somewhere Watch skips, removes them from search after the next full pass. Watch removes a file only once it has looked at every folder above it. A folder it couldn't open, a drive that isn't connected or a file that is only in the cloud never counts.
 
 See [WINDOWS_PORT.md](WINDOWS_PORT.md#choosing-what-watch-indexes) for the full rule and examples.
 

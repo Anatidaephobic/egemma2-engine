@@ -206,6 +206,18 @@ SYSTEM_SKIP_REASONS = frozenset({"system_tree", "app_tree", "system_package"})
 HARD_FLOOR_REASONS = frozenset({
     "excluded", "invalid_path", "device", "symlink", "special", "dataless", "mount", "outside_root",
 })
+# Reasons that come from a rule about the location itself, so they hold for as long as the
+# path and the settings do. Watch removes an already indexed file once one of these applies.
+EXCLUSION_REASONS = frozenset({
+    "excluded", "invalid_path", "device", "container_root", "denied", "symlink", "special",
+    "backup", "virtual_tree", "private_system", "system_tree", "app_tree", "system_package",
+    "home_library", "other_home", "package", "ignored_dir", "path_rule", "noindex", "marker", "cachedir",
+})
+# Reasons that only say the path can't be reached or checked right now: an error, a volume
+# that isn't there, a cloud placeholder. They are never evidence that a file is excluded.
+UNAVAILABLE_REASONS = frozenset({
+    "unreadable", "missing", "mount", "dataless", "unverified_iwork", "not_directory", "outside_root",
+})
 _CONTAINER_ROOTS = frozenset(map(PurePosixPath, (
     "/", "/users", "/home", "/volumes", "/mnt", "/media", "/private", "/private/var", "/var",
 )))
