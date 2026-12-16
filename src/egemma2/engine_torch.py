@@ -8,6 +8,7 @@ match the MLX backend in :mod:`egemma2.engine_mlx`.
 Device and precision:
 
 * ``EGEMMA2_DEVICE`` = ``cuda`` | ``xpu`` | ``mps`` | ``cpu`` (default: first available).
+  AMD GPUs run through PyTorch's ROCm builds, which show up as ``cuda`` too.
 * ``EGEMMA2_DTYPE`` = ``bf16`` | ``fp32``, or ``--dtype`` on the CLI (default:
   bf16 on CUDA/XPU where torch reports bf16 support, fp32 elsewhere). On cards
   older than Ampere torch emulates bf16; ``fp32`` is the opt-in there. fp16 is
@@ -115,7 +116,9 @@ def pick_device(env: Optional[str] = None) -> str:
     choice = (os.environ.get("EGEMMA2_DEVICE", "") if env is None else env).strip().lower()
     if choice:
         if choice.startswith("cuda") and not torch.cuda.is_available():
-            raise RuntimeError("EGEMMA2_DEVICE=cuda but PyTorch sees no CUDA GPU (CPU-only torch wheel?)")
+            raise RuntimeError(
+                "EGEMMA2_DEVICE=cuda but PyTorch sees no CUDA or ROCm GPU (CPU-only torch wheel?)"
+            )
         return choice
     if torch.cuda.is_available():
         return "cuda"
@@ -126,6 +129,26 @@ def pick_device(env: Optional[str] = None) -> str:
     if mps is not None and mps.is_available():
         return "mps"
     return "cpu"
+
+
+def accelerator_name(device: str) -> str:
+    """Human name for ``device``: the GPU's name on CUDA, plus the ROCm version and gfx target on AMD.
+
+    PyTorch's ROCm builds reuse the ``cuda`` device type, so ``torch.version.hip`` is what tells them apart.
+    """
+    torch = _torch()
+    if not device.startswith("cuda"):
+        return device
+    index = torch.device(device).index or 0
+    name = torch.cuda.get_device_name(index)
+    hip = getattr(torch.version, "hip", None)
+    if not hip:
+        return name
+    parts = [name, "ROCm " + ".".join(str(hip).split(".")[:2])]
+    arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", "") or "").split(":")[0]
+    if arch:
+        parts.append(arch)
+    return ", ".join(parts)
 
 
 def pick_dtype(device: str, env: Optional[str] = None) -> Any:
