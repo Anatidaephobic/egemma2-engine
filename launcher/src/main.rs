@@ -33,11 +33,14 @@ use crate::settings::Settings;
 use crate::state::AppState;
 use crate::theme::Theme;
 
-/// Things the shortcut and the menu bar icon ask the app to do. They arrive on other threads,
+/// Things the shortcut and the menu bar or tray icon ask the app to do. They arrive on other threads,
 /// so they come through a channel to the main thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     ToggleLauncher,
+    /// A click on the Windows tray icon.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    ShowLauncher,
     OpenSettings,
     RunWatch,
     Quit,
@@ -124,6 +127,7 @@ fn run_watch(cx: &mut App) {
 fn handle(command: Command, cx: &mut App) {
     match command {
         Command::ToggleLauncher => window::toggle_launcher(cx),
+        Command::ShowLauncher => window::show_launcher(cx),
         Command::OpenSettings => window::open_settings(None, cx),
         Command::RunWatch => run_watch(cx),
         Command::Quit => {
@@ -200,6 +204,10 @@ fn main() {
         cx.observe_global::<Settings>(|cx| {
             if let Err(err) = register_shortcut(cx) {
                 log::warn!("couldn't register the shortcut: {err:#}");
+            }
+            let shortcut = hotkey::Shortcut::parse(&Settings::get(cx).shortcut).map(|s| s.display()).unwrap_or_default();
+            if let Some(tray) = cx.try_global::<TrayHolder>().and_then(|t| t.0.as_ref()) {
+                tray.set_shortcut(&shortcut);
             }
         })
         .detach();

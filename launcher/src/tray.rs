@@ -1,4 +1,7 @@
 //! The menu bar icon (macOS) / notification area icon (Windows). Linux has none in this version.
+//!
+//! On a Mac a click opens the menu, as menu bar icons do. On Windows a click opens the search window
+//! and a right-click opens the menu, as tray icons do there; hovering shows what egemma2 is doing.
 
 use futures::channel::mpsc::UnboundedSender;
 
@@ -7,9 +10,12 @@ use crate::Command;
 /// Keeps the icon alive and lets the status line be updated.
 pub struct Tray {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    _icon: tray_icon::TrayIcon,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    icon: tray_icon::TrayIcon,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     status: tray_icon::menu::MenuItem,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    open: tray_icon::menu::MenuItem,
 }
 
 impl gpui::Global for Tray {}
@@ -21,7 +27,7 @@ impl Tray {
         use tray_icon::{Icon, TrayIconBuilder};
 
         let status = MenuItem::with_id("status", "Checking your folders…", false, None);
-        let open = MenuItem::with_id("open", format!("Search Files\t{shortcut}"), true, None);
+        let open = MenuItem::with_id("open", open_label(shortcut), true, None);
         let settings = MenuItem::with_id("settings", "Settings…", true, None);
         let run = MenuItem::with_id("run", "Update Now", true, None);
         let quit = MenuItem::with_id("quit", "Quit egemma2", true, None);
@@ -34,6 +40,8 @@ impl Tray {
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&quit)?;
 
+        #[cfg(target_os = "windows")]
+        let click_commands = commands.clone();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
             let command = match event.id.0.as_str() {
                 "open" => Command::ToggleLauncher,
@@ -45,7 +53,18 @@ impl Tray {
             let _ = commands.unbounded_send(command);
         })));
 
-        let (rgba, size) = icon_pixels(cfg!(target_os = "macos"));
+        // Windows: a left click opens the search window; the menu is on the right button.
+        #[cfg(target_os = "windows")]
+        {
+            use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                    let _ = click_commands.unbounded_send(Command::ShowLauncher);
+                }
+            }));
+        }
+
+        let (rgba, size) = placeholder_icon_pixels(cfg!(target_os = "macos"));
         let icon = Icon::from_rgba(rgba, size, size)?;
         let builder = TrayIconBuilder::new().with_id("egemma2").with_tooltip("egemma2");
         #[cfg(target_os = "macos")]
@@ -54,9 +73,9 @@ impl Tray {
         let builder = builder.with_icon(icon);
         let built = builder
             .with_menu(Box::new(menu))
-            .with_menu_on_left_click(true)
+            .with_menu_on_left_click(cfg!(target_os = "macos"))
             .build()?;
-        Ok(Self { _icon: built, status })
+        Ok(Self { icon: built, status, open })
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -64,16 +83,52 @@ impl Tray {
         anyhow::bail!("no menu bar icon on this system yet")
     }
 
+    /// Shows what egemma2 is doing: the first line of the menu, and on Windows the hover text too.
     pub fn set_status(&self, _text: &str) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.status.set_text(_text);
+        #[cfg(target_os = "windows")]
+        if let Err(err) = self.icon.set_tooltip(Some(tooltip(_text))) {
+            log::debug!("couldn't update the tray hover text: {err}");
+        }
+    }
+
+    /// Keeps the shortcut shown next to Search Files in step with Settings.
+    pub fn set_shortcut(&self, _shortcut: &str) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.open.set_text(open_label(_shortcut));
     }
 }
 
-/// A magnifying glass drawn in code so no image file has to ship. On a Mac it's a template image
-/// (black, the system tints it); on Windows it's light blue so it shows on light and dark bars.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-pub fn icon_pixels(template: bool) -> (Vec<u8>, u32) {
+fn open_label(shortcut: &str) -> String {
+    if shortcut.is_empty() { "Search Files".into() } else { format!("Search Files\t{shortcut}") }
+}
+
+/// The Windows hover text: the app's name over its status. Windows shows at most 127 characters.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn tooltip(status: &str) -> String {
+    const MAX: usize = 127;
+    let full = if status.is_empty() { "egemma2".to_string() } else { format!("egemma2\n{status}") };
+    if full.encode_utf16().count() <= MAX {
+        return full;
+    }
+    let mut out = String::new();
+    for ch in full.chars() {
+        if out.encode_utf16().count() + ch.len_utf16() > MAX - 1 {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+/// PLACEHOLDER until the egemma2 icon is chosen: a magnifying glass drawn in code. On a Mac it's a
+/// template image (black, the system tints it); on Windows it's light blue so it shows on light and
+/// dark taskbars.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub fn placeholder_icon_pixels(template: bool) -> (Vec<u8>, u32) {
     const SIZE: u32 = 32;
     let (r, g, b) = if template { (0, 0, 0) } else { (0x74, 0xad, 0xe8) };
     let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
@@ -105,12 +160,27 @@ pub fn icon_pixels(template: bool) -> (Vec<u8>, u32) {
 mod tests {
     #[test]
     fn the_icon_has_a_ring_and_a_handle() {
-        let (pixels, size) = super::icon_pixels(true);
+        let (pixels, size) = super::placeholder_icon_pixels(true);
         assert_eq!(pixels.len(), (size * size * 4) as usize);
         let alpha = |x: u32, y: u32| pixels[((y * size + x) * 4 + 3) as usize];
         assert_eq!(alpha(13, 13), 0, "the middle of the lens is clear");
         assert!(alpha(13, 4) > 200, "the ring is drawn");
         assert!(alpha(25, 25) > 200, "the handle is drawn");
         assert_eq!(alpha(0, 31), 0);
+    }
+
+    #[test]
+    fn the_menu_shows_the_shortcut_when_there_is_one() {
+        assert_eq!(super::open_label("Ctrl+Alt+Space"), "Search Files\tCtrl+Alt+Space");
+        assert_eq!(super::open_label(""), "Search Files");
+    }
+
+    #[test]
+    fn the_hover_text_fits_in_what_windows_shows() {
+        assert_eq!(super::tooltip("Up to date"), "egemma2\nUp to date");
+        assert_eq!(super::tooltip(""), "egemma2");
+        let long = super::tooltip(&"ü".repeat(300));
+        assert!(long.encode_utf16().count() <= 127);
+        assert!(long.ends_with('…'));
     }
 }
