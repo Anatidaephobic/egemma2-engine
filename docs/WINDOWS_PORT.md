@@ -6,6 +6,8 @@ This branch runs egemma2-engine on Windows (and Linux) with PyTorch. On Apple Si
 
 ## Install on Windows
 
+The quickest way is the install script in the [README](../README.md#install). It does the steps below for you, including the NVIDIA or AMD PyTorch build, OCR and the model download. To do it by hand:
+
 1. Install Python 3.13 and [uv](https://docs.astral.sh/uv/). Then clone the repo and check out `windows-port`.
 2. Run `uv sync` (or `uv tool install --editable .`). This installs the PyTorch stack instead of MLX.
 3. **NVIDIA GPU:** on Windows, the `torch` wheel on PyPI only uses the CPU. Replace it with a CUDA build from the PyTorch index that matches your driver. For example:

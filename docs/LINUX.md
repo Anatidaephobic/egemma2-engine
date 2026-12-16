@@ -4,6 +4,8 @@ egemma2-engine runs on Linux with the PyTorch backend. Windows uses the same bac
 
 ## Install
 
+The quickest way is the install script in the [README](../README.md#install). It installs egemma2 with RapidOCR and the PyTorch build that fits your drivers, and downloads the model. You still install ffmpeg and a browser from your distribution (step 2). To do it by hand:
+
 1. Install Python 3.11 to 3.13 and [uv](https://docs.astral.sh/uv/), then run `uv sync`. On Linux, the locked `torch` wheel is the CUDA build from PyPI. If you have no NVIDIA GPU, the CPU build is much smaller:
    ```bash
    uv venv && uv pip install --torch-backend=cpu -e . --group dev
