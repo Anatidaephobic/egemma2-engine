@@ -122,6 +122,9 @@ pub struct LastRunSummary {
     pub chunks_embedded: Option<u64>,
     #[serde(default)]
     pub files_quarantined: Option<u64>,
+    /// Full paths of the files set aside, as many as the engine listed.
+    #[serde(default)]
+    pub quarantined_files: Vec<String>,
     #[serde(default)]
     pub timed_out: Option<bool>,
     #[serde(default)]

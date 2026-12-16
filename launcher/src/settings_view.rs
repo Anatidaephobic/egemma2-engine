@@ -876,6 +876,7 @@ impl SettingsView {
 
         let summary = AppState::entity(cx).read(cx).watch.clone();
         let mut last_lines: Vec<String> = Vec::new();
+        let mut set_aside: Option<SetAside> = None;
         if let Some(summary) = &summary {
             last_lines.push(results::watch_line(summary, jiff::Timestamp::now()).1);
             if let Some(run) = &summary.last_run {
@@ -889,10 +890,14 @@ impl SettingsView {
                 if !parts.is_empty() {
                     last_lines.push(parts.join(" · "));
                 }
+                set_aside = set_aside_files(run);
             }
-            last_lines.extend(summary.problems.iter().cloned());
+            // The launcher shows set-aside files itself, with links, in place of the engine's sentence.
+            last_lines.extend(summary.problems.iter().filter(|p| set_aside.is_none() || !is_set_aside_problem(p)).cloned());
         }
-        let last = section("Last update", theme).children(last_lines.into_iter().map(|line| div().text_color(theme.muted).child(line)));
+        let last = section("Last update", theme)
+            .children(last_lines.into_iter().map(|line| div().text_color(theme.muted).child(line)))
+            .when_some(set_aside, |section, files| section.child(set_aside_block(files, theme, cx)));
 
         let model = section("Ready to search", theme).child(
             div().text_color(theme.muted).child(match status.index.files {
@@ -1105,6 +1110,87 @@ fn left_out_words() -> (&'static str, &'static str) {
     }
 }
 
+/// Files the last update couldn't read, for the "Last update" section.
+#[derive(Clone, Debug, PartialEq)]
+struct SetAside {
+    total: u64,
+    shown: Vec<PathBuf>,
+}
+
+/// Up to this many set-aside files get their own link; the rest are counted.
+const SET_ASIDE_LINKS: usize = 5;
+
+fn set_aside_files(run: &crate::api::LastRunSummary) -> Option<SetAside> {
+    let total = run.files_quarantined.unwrap_or(0).max(run.quarantined_files.len() as u64);
+    if total == 0 || run.quarantined_files.is_empty() {
+        return None;
+    }
+    let shown = run.quarantined_files.iter().take(SET_ASIDE_LINKS).map(PathBuf::from).collect();
+    Some(SetAside { total, shown })
+}
+
+/// The engine's own sentence about set-aside files, which the links replace.
+fn is_set_aside_problem(problem: &str) -> bool {
+    problem.contains("couldn't be read and") && problem.contains("set aside")
+}
+
+fn set_aside_sentence(files: &SetAside) -> String {
+    let n = files.total;
+    format!(
+        "{n} file{} couldn't be read and {} set aside. {} tried again once {} change{}.",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "was" } else { "were" },
+        if n == 1 { "It's" } else { "They're" },
+        if n == 1 { "it" } else { "they" },
+        if n == 1 { "s" } else { "" },
+    )
+}
+
+fn set_aside_block(files: SetAside, theme: &Theme, cx: &mut Context<SettingsView>) -> AnyElement {
+    let more = files.total.saturating_sub(files.shown.len() as u64);
+    let links: Vec<AnyElement> = files.shown.iter().cloned().enumerate().map(|(i, path)| set_aside_link(i, path, theme, cx)).collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(div().text_color(theme.muted).child(set_aside_sentence(&files)))
+        .children(links)
+        .when(more > 0, |d| d.child(div().pl(px(12.)).text_color(theme.faint).child(format!("and {more} more"))))
+        .into_any_element()
+}
+
+/// A file name that shows the file in Explorer, Finder or the file manager when clicked.
+fn set_aside_link(i: usize, path: PathBuf, theme: &Theme, cx: &mut Context<SettingsView>) -> AnyElement {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+    let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let tip: SharedString = format!("Show {} in its folder", path.display()).into();
+    let colors = theme.clone();
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(8.))
+        .pl(px(12.))
+        .min_w_0()
+        .child(
+            div()
+                .id(SharedString::from(format!("set-aside-{i}")))
+                .flex_none()
+                .cursor_pointer()
+                .text_color(theme.accent)
+                .underline()
+                .hover(|s| s.text_color(theme.text))
+                .child(name)
+                .tooltip(move |_, cx| cx.new(|_| Tip { text: tip.clone(), theme: colors.clone() }).into())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    // Fall back to the folder when the file has gone since the update.
+                    let target = if path.exists() { path.clone() } else { path.parent().map(PathBuf::from).unwrap_or_else(|| path.clone()) };
+                    cx.reveal_path(&target);
+                })),
+        )
+        .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme.faint).child(folder))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,5 +1246,35 @@ mod tests {
         set_include(&mut config, "apps", true);
         set_include(&mut config, "system", false);
         assert_eq!(config.include, vec!["apps".to_string()]);
+    }
+
+    fn run_with(total: Option<u64>, files: &[&str]) -> crate::api::LastRunSummary {
+        crate::api::LastRunSummary {
+            files_quarantined: total,
+            quarantined_files: files.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn set_aside_files_list_links_and_count_the_rest() {
+        assert_eq!(set_aside_files(&run_with(Some(0), &[])), None);
+        assert_eq!(set_aside_files(&run_with(Some(2), &[])), None, "no paths means no links; the engine's sentence stays");
+        let one = set_aside_files(&run_with(Some(1), &[r"C:\Users\ana\Pictures\a.jpg"])).unwrap();
+        assert_eq!(one.total, 1);
+        assert_eq!(one.shown.len(), 1);
+        assert_eq!(set_aside_sentence(&one), "1 file couldn't be read and was set aside. It's tried again once it changes.");
+        let paths: Vec<String> = (0..7).map(|i| format!("/home/ana/p{i}.jpg")).collect();
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let many = set_aside_files(&run_with(Some(60), &refs)).unwrap();
+        assert_eq!((many.total, many.shown.len()), (60, SET_ASIDE_LINKS));
+        assert_eq!(set_aside_sentence(&many), "60 files couldn't be read and were set aside. They're tried again once they change.");
+    }
+
+    #[test]
+    fn set_aside_problem_matches_the_engine_sentence() {
+        assert!(is_set_aside_problem("1 file couldn't be read and was set aside: 20250202_155637.jpg. They're tried again once they change."));
+        assert!(is_set_aside_problem("3 files couldn't be read and were set aside: a.jpg, b.jpg, c.jpg, …. They're tried again once they change."));
+        assert!(!is_set_aside_problem("The last run failed: disk full"));
     }
 }
