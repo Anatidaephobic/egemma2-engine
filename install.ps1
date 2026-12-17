@@ -50,7 +50,7 @@ function Fail([string]$Text) { Write-Host "error: $Text" -ForegroundColor Red; t
 function Run([string]$Exe, [string[]]$Arguments) {
     $saved = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    try { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } | Out-Host } finally { $ErrorActionPreference = $saved }
+    try { & $Exe @Arguments | Out-Host } finally { $ErrorActionPreference = $saved }
     if ($LASTEXITCODE -ne 0) { Fail "$([IO.Path]::GetFileName($Exe)) $($Arguments -join ' ') failed (exit code $LASTEXITCODE)" }
 }
 
