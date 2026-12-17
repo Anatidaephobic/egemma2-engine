@@ -216,6 +216,9 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
 
 if (-not $SkipModel) {
     Say "Downloading the EmbeddingGemma 2 model (about 1.5 GB, only the first time)"
+    # Without Developer Mode, Windows can't make the symlinks the Hugging Face cache prefers. It copies
+    # instead, which works fine, so skip the long warning about it.
+    $env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
     Run $egemma2 @("pull")
 }
 
