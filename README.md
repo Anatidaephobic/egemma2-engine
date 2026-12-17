@@ -13,6 +13,28 @@ It runs on macOS with Apple Silicon (using MLX), and on Windows and Linux (using
 
 ## Install
 
+One script sets everything up: it installs [uv](https://docs.astral.sh/uv/) if you don't have it, installs the `egemma2` command with the right PyTorch for your graphics card, puts it on your `PATH`, downloads the model (about 1.5 GB) and checks that it runs.
+
+**Windows** (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Anatidaephobic/egemma2-engine/main/install.ps1 | iex"
+```
+
+**macOS (Apple Silicon) and Linux:**
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/Anatidaephobic/egemma2-engine/main/install.sh | sh
+```
+
+Then open a new terminal and run `egemma2 info`. Run the script again to update egemma2. `uv tool uninstall egemma2-engine` removes it. From a clone, run `.\install.ps1` or `./install.sh` instead, and it installs that copy.
+
+- **Graphics card:** on Windows the script picks CUDA for NVIDIA cards and AMD's ROCm build for Radeon RX 5000 to 9000 cards, and the CPU otherwise. On Linux, uv picks CUDA, ROCm or the CPU from your drivers. `EGEMMA2_GPU=cpu` forces the CPU build. For AMD cards the script doesn't know, set `EGEMMA2_GFX` to the card's gfx target (see [AMD GPUs](docs/WINDOWS_PORT.md#amd-gpus-rocm)).
+- **ffmpeg** reads audio files. On Windows the script offers to install it with winget, and on macOS with Homebrew. On Linux it tells you the command.
+- `EGEMMA2_SKIP_MODEL=1` skips the model download, and `EGEMMA2_NO_MODIFY_PATH=1` leaves your `PATH` alone.
+
+### Install by hand
+
 You need Python 3.11 to 3.13, [uv](https://docs.astral.sh/uv/), and ffmpeg for audio and video.
 
 ```bash
