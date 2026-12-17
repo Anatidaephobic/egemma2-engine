@@ -13,7 +13,9 @@ with [GPUI](https://www.gpui.rs). Press the shortcut from any app, type, and ope
   folder notes, and the matched words highlighted.
 - **Footer** shows how many files you can search and when they were last updated. When you hover over
   it, it highlights with a › and opens the Folders page. A Settings button sits at the right (⌘, / Ctrl+,).
-- **Menu bar icon** (macOS) or **tray icon** (Windows), with Search, Settings, Update Now and Quit.
+- **Menu bar icon** (macOS) or **tray icon** (Windows), with Search, Settings, Update Now and Quit. On
+  Windows, click the icon to search and right-click it for the menu. Hover over it to see what egemma2
+  is doing.
 - **Settings**: General (shortcut, open at login, appearance, where to look). Folders (folders to search,
   exceptions, updates, and System files and Apps switches; these switches show up only when one of your
   folders holds such files). Advanced (the search engine and how it runs). About.
@@ -43,8 +45,8 @@ cargo run --release
 - **macOS**: the Command Line Tools are enough (`xcode-select --install`). The app lives in the menu bar,
   not the Dock. The default shortcut is ⌥⌘Space.
 - **Windows**: install the "Desktop development with C++" workload of Visual Studio Build Tools. This gives
-  you the MSVC linker. The default shortcut is Ctrl+Alt+Space. The icon is in the tray. It may be hidden
-  under the ^ overflow arrow.
+  you the MSVC linker. The default shortcut is Ctrl+Alt+Space. The icon is in the tray. Windows hides new
+  tray icons under the ^ arrow at first. To keep it in view, drag it from there onto the taskbar.
 - **Linux** builds are for CI and testing. There is no tray icon there, and the window is a plain window
   with no title bar or borders. First install `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
   libx11-xcb-dev libfontconfig1-dev libfreetype-dev`.

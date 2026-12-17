@@ -26,6 +26,8 @@ gpui = "0.3.0"
 # the Command Line Tools, not full Xcode with its Metal compiler.
 gpui_platform = { version = "0.3.0", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 jiff = "0.2"
+# Reads the tray icon's PNG files. GPUI already pulls it in.
+png = "0.18"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
