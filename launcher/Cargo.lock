@@ -1337,6 +1337,7 @@ dependencies = [
  "gpui_platform",
  "jiff 0.2.46",
  "log",
+ "png",
  "serde",
  "serde_json",
  "tray-icon",
