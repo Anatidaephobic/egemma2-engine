@@ -164,6 +164,13 @@ impl SettingsView {
         .detach();
     }
 
+    /// Saves the folders shown now without a message, e.g. the default ones on first run.
+    fn save_config_quietly(&mut self, cx: &mut Context<Self>) {
+        let Some(config) = self.config() else { return };
+        let client = AppState::client(cx);
+        cx.background_executor().spawn(async move { client.save_watch_config(&config) }).detach();
+    }
+
     fn add_folders(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let folders: Vec<String> = paths.into_iter().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).collect();
         if folders.is_empty() {
@@ -649,6 +656,7 @@ impl SettingsView {
 
         let shortcut = Shortcut::parse(&Settings::get(cx).shortcut).map(|s| s.display()).unwrap_or_default();
         let files = status.index.files.unwrap_or(0);
+        let saved = status.config_saved;
         let notice = self.watch_message.clone().or_else(|| job_notice(status.job.as_ref()));
         let step_index = section("3. Build your search index", theme)
             .child(div().text_color(theme.muted).child(if status.running {
@@ -667,7 +675,13 @@ impl SettingsView {
                 } else {
                     d.child(
                         button("setup-start", if files > 0 { "Update now" } else { "Start" }, files == 0, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.start_run(false, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !saved {
+                                    // Keep the folders shown, so setup doesn't open again next time.
+                                    this.save_config_quietly(cx);
+                                }
+                                this.start_run(false, cx)
+                            })),
                     )
                 }
             }));

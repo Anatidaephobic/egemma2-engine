@@ -424,8 +424,12 @@ def build_watch_router(
     def put_background(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         if not body.get("enabled"):
             return background.disable()
-        if not config_path().is_file():
+        config, saved = load_config()
+        if not config.folders:
             raise HTTPException(status_code=409, detail="Add a folder first.")
+        if not saved:
+            # The scheduled runs read the saved settings, so keep the folders shown now.
+            watch_settings.save_watch_config(config, config_path())
         try:
             return background.enable(config_path=config_path(), db_path=db_path())
         except RuntimeError as exc:
