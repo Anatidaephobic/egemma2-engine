@@ -33,10 +33,10 @@ def _available(module: str) -> bool:
         return False
 
 
-def _llama_installed() -> bool:
-    from .llama_runtime import installed_flavors
+def _llama_supported() -> bool:
+    from .llama_runtime import platform_key
 
-    return bool(installed_flavors())
+    return platform_key() is not None
 
 
 def select_backend(env: Optional[str] = None) -> Backend:
@@ -44,8 +44,8 @@ def select_backend(env: Optional[str] = None) -> Backend:
 
     ``EGEMMA2_BACKEND`` (``mlx``, ``torch`` or ``llama``) wins. Apple Silicon uses MLX
     when installed. Elsewhere the runtime that ``egemma2 tune`` saved in
-    ``runtime.json`` is used while it is still installed; with no saved choice,
-    PyTorch if it is installed, else llama.cpp.
+    ``runtime.json`` is used; with no saved choice, PyTorch if it is installed, else
+    llama.cpp, which downloads itself on first use.
     """
     choice = (os.environ.get("EGEMMA2_BACKEND", "") if env is None else env).strip().lower()
     if choice in _BACKENDS:
@@ -60,17 +60,16 @@ def select_backend(env: Optional[str] = None) -> Backend:
     saved = (load_choice() or {}).get("runtime")
     if saved == "torch" and _available("torch"):
         return "torch"
-    if saved == "llama" and _llama_installed():
+    if saved == "llama" and _llama_supported():
         return "llama"
     if _available("torch"):
         return "torch"
-    if _llama_installed():
+    if _llama_supported():
         return "llama"
     if _available("mlx"):
         return "mlx"
     raise ImportError(
-        "No inference backend found. Run the egemma2 installer again, or run `egemma2 pull` to "
-        "download the llama.cpp runtime."
+        "No inference backend found for this computer. Run the egemma2 installer again to add PyTorch."
     )
 
 

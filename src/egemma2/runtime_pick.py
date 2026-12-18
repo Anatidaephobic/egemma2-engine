@@ -179,7 +179,7 @@ def make_audio(sr: int = 16000) -> list[np.ndarray]:
         0.4 * np.sin(2 * np.pi * 440 * a),  # pure tone
         0.25 * sum(np.sin(2 * np.pi * f * t(1.5)) for f in (261.6, 329.6, 392.0)),  # major chord
         0.4 * np.sin(2 * np.pi * (200 * t(3.0) + 600 * t(3.0) ** 2)),  # rising chirp
-        0.3 * rng.normal(0, 1, int(sr * 1.2)),  # noise burst
+        np.clip(0.3 * rng.normal(0, 1, int(sr * 1.2)), -0.9, 0.9),  # noise burst
     ]
     clicks = np.zeros(int(sr * 2.0))
     clicks[:: sr // 8] = 0.9  # click train
