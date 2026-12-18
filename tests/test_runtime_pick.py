@@ -113,3 +113,13 @@ def test_pinned_assets_have_hashes() -> None:
     for key, (name, sha) in lr._ASSETS.items():
         assert lr.LLAMA_BUILD in name, key
         assert len(sha) == 64, key
+
+
+def test_reference_quantization_round_trip(tmp_path: Path) -> None:
+    rng = np.random.default_rng(3)
+    vecs = {"text_docs": _unit(rng, 48, 768), "image": _unit(rng, 8, 768)}
+    q = rp._quantize(vecs)
+    assert q["image"].dtype == np.int8 and q["image"].shape == (8, rp.CHECK_DIM)
+    back = {k: rp._trim(q[k].astype(np.float32) * q[k + "__scale"][:, None]) for k in vecs}
+    for k, v in vecs.items():
+        assert float(((rp._trim(v)) * back[k]).sum(1).min()) > 0.9999

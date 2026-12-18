@@ -36,6 +36,9 @@ KINDS = ("text", "image", "audio")
 FLOOR = {"text": 0.995, "image": 0.995, "audio": 0.99}
 FLOOR_DECIDES = {"text": True, "image": True, "audio": False}
 TOP_K = 5
+# Watch stores 256-dimension vectors, so the check compares at that size (and the packaged
+# reference stays small).
+CHECK_DIM = 256
 MIN_OVERLAP = 0.9
 NEAR_TIE = 0.01
 # PyTorch is offered, or kept, only when it would index this library at least this much faster.
@@ -270,9 +273,25 @@ def reference() -> Optional[dict[str, np.ndarray]]:
     try:
         with resources.files("egemma2.assets").joinpath("runtime_check_ref.npz").open("rb") as fh:
             with np.load(fh) as data:
-                return {k: data[k].astype(np.float32) for k in data.files}
+                return {k: _trim(data[k].astype(np.float32) * data[k + "__scale"].astype(np.float32)[:, None])
+                        for k in data.files if not k.endswith("__scale")}
     except (FileNotFoundError, OSError):
         return None
+
+
+def _trim(v: np.ndarray, dim: int = CHECK_DIM) -> np.ndarray:
+    v = np.asarray(v, dtype=np.float32)[:, :dim]
+    return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-12)
+
+
+def _quantize(vecs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    out: dict[str, np.ndarray] = {}
+    for k, v in vecs.items():
+        v = _trim(v)
+        scale = np.abs(v).max(axis=1) / 127.0
+        out[k] = np.round(v / scale[:, None]).astype(np.int8)
+        out[k + "__scale"] = scale.astype(np.float32)
+    return out
 
 
 def _rank_check(ref_q: np.ndarray, ref_d: np.ndarray, q: np.ndarray, d: np.ndarray, self_match: bool) -> dict[str, Any]:
@@ -297,6 +316,7 @@ def _rank_check(ref_q: np.ndarray, ref_d: np.ndarray, q: np.ndarray, d: np.ndarr
 
 def gate(kind: str, ref: dict[str, np.ndarray], vecs: dict[str, np.ndarray]) -> dict[str, Any]:
     """Would a user see different search results? Same top results, small slack for near ties."""
+    vecs = {k: _trim(v, ref[k].shape[1]) for k, v in vecs.items() if k in ref}
     if kind == "text":
         cos = np.concatenate([(ref["text_docs"] * vecs["text_docs"]).sum(1),
                               (ref["text_queries"] * vecs["text_queries"]).sum(1)])
@@ -558,8 +578,8 @@ def _main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[0] in ("measure", "reference"):
         kinds = tuple(argv[2].split(",")) if len(argv) > 2 else KINDS
         vecs, info = measure(kinds)
-        if argv[0] == "reference":  # float16 keeps the packaged file small; cosine error is about 1e-6
-            np.savez_compressed(argv[1], **{k: v.astype(np.float16) for k, v in vecs.items()})
+        if argv[0] == "reference":  # 8 bits per value keeps the packaged file small; cosine error ~1e-5
+            np.savez_compressed(argv[1], **_quantize(vecs))
         else:
             np.savez(argv[1], **vecs)
         print(json.dumps(info), flush=True)
