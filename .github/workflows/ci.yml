@@ -70,11 +70,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           uv venv
-          uv pip install --torch-backend=cpu -e . --group dev
+          uv pip install --torch-backend=cpu -e ".[torch]" --group dev
 
       - name: Install (macOS and Windows, from uv.lock)
         if: runner.os != 'Linux'
-        run: uv sync --locked
+        run: uv sync --locked --extra torch
 
       - name: Show environment
         run: uv run --no-sync egemma2 info
@@ -142,7 +142,7 @@ jobs:
           EGEMMA2_DEVICE: cpu
         run: |
           uv venv
-          uv pip install --torch-backend=cpu -e . --group dev
+          uv pip install --torch-backend=cpu -e ".[torch]" --group dev
           fx="$RUNNER_TEMP/lfx"
           uv run --no-sync python launcher/tests/fixture.py "$fx"
           uv run --no-sync egemma2 serve --db "$fx/index_v2.db" --watch-config "$fx/watch_config.json" \
