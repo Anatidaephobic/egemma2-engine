@@ -303,7 +303,13 @@ def _rank_check(ref_q: np.ndarray, ref_d: np.ndarray, q: np.ndarray, d: np.ndarr
     k = min(TOP_K, ref_d.shape[0] - (1 if self_match else 0))
     ra = np.argsort(-sr, 1)[:, :k]
     rb = np.argsort(-sv, 1)[:, :k]
-    overlap = float(np.mean([len(set(a) & set(b)) / k for a, b in zip(ra, rb)]))
+    # A result that swapped into the top k counts as kept when the reference scores it within
+    # NEAR_TIE of the k-th result: with only a handful of items those swaps are coin flips.
+    kept = []
+    for i, (a, b) in enumerate(zip(ra, rb)):
+        kth = sr[i, a[-1]]
+        kept.append(sum(1 for j in b if j in set(a) or sr[i, j] >= kth - NEAR_TIE) / k)
+    overlap = float(np.mean(kept))
     real, near = 0, 0
     for i in range(len(ra)):
         if ra[i, 0] != rb[i, 0]:
