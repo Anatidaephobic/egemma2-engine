@@ -16,15 +16,19 @@ with [GPUI](https://www.gpui.rs). Press the shortcut from any app, type, and ope
 - **Menu bar icon** (macOS) or **tray icon** (Windows), with Search, Settings, Update Now and Quit. On
   Windows, click the icon to search and right-click it for the menu. Hover over it to see what egemma2
   is doing.
+- **Get started**: opens by itself the first time, when no folders are saved yet. Pick folders (Documents
+  is one click), turn on background updates, and build the first index, all in the window. It stays in
+  Settings to come back to.
 - **Settings**: General (shortcut, open at login, appearance, where to look). Folders (folders to search,
   exceptions, updates, and System files and Apps switches; these switches show up only when one of your
-  folders holds such files). Advanced (the search engine and how it runs). About.
+  folders holds such files). Advanced (the search engine and how it runs). About. No setting
+  asks for a command, a path or an argument.
 
 ## How it talks to egemma2
 
 The app calls `egemma2 serve` on `http://127.0.0.1:8174` (see `docs/SERVER_API.md`). If nothing answers
 there, the app starts `egemma2 serve --idle-timeout 300` itself. That way the model unloads after 5 idle
-minutes. To find `egemma2`, it looks first in Settings → Advanced, then in `PATH`, then in the usual
+minutes. To find `egemma2`, it looks first at `egemma2_path` in `launcher.json` (not shown in the app), then in `PATH`, then in the usual
 install folders (`~/.local/bin`, Homebrew, and Python's user Scripts folder on Windows). A server that the
 app started stops when you quit the app, whether from the menu bar icon or any other way. The app stops it
 when it quits. The server also exits by itself within a second or two if the app is gone
@@ -75,8 +79,10 @@ Open at login is off until you turn it on in Settings → General.
 The settings are in `launcher.json` in the config folder. That is `~/Library/Application Support/egemma2/`
 on macOS, `%APPDATA%\egemma2\` on Windows, and `~/.config/egemma2/` on Linux.
 `EGEMMA2_LAUNCHER_SETTINGS` points it to another place. Watch's own settings are saved by the server, in
-the same file that `egemma2 watch --setup --config` uses. You still set up scheduled background Watch runs
-once, with `egemma2 watch --setup`.
+the same file that `egemma2 watch --config` uses. The "Keep updating in the background" switch (Folders,
+and Get started) registers the twice-daily and catch-up runs with Task Scheduler on Windows or as systemd
+user timers on Linux, through `PUT /v1/watch/background`; they read those saved settings on every run.
+On macOS that switch isn't available yet, because the helper needs signing and Full Disk Access.
 
 ## Tests
 

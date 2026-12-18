@@ -183,6 +183,15 @@ pub struct RuleEntry {
     pub status: String,
 }
 
+/// Scheduled updates that run while the app is closed.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Background {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct WatchConfigPayload {
     #[serde(default)]
@@ -401,6 +410,15 @@ impl Client {
         let envelope: JobEnvelope =
             read_json(self.agent.post(&self.url("/v1/watch/run/cancel")).send_empty())?;
         Ok(envelope.job)
+    }
+
+    pub fn background(&self) -> Result<Background, ApiError> {
+        read_json(self.agent.get(&self.url("/v1/watch/background")).call())
+    }
+
+    pub fn set_background(&self, enabled: bool) -> Result<Background, ApiError> {
+        let body = serde_json::json!({ "enabled": enabled });
+        read_json(self.agent.put(&self.url("/v1/watch/background")).send_json(&body))
     }
 
     pub fn unload(&self) -> Result<Value, ApiError> {

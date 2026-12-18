@@ -249,6 +249,11 @@ side. Photos over 400 megapixels are set aside. Text files are read as UTF-8, UT
 
 ### Run Now and Dry Run
 
+- `GET /v1/watch/background` → `{supported, enabled}`: whether scheduled background updates are on
+  (Task Scheduler on Windows, systemd user timers on Linux; `supported` is false on macOS for now).
+- `PUT /v1/watch/background` with `{"enabled": true}` registers the twice-daily and catch-up runs, which
+  read the saved Watch settings with `--config`; `409` until a folder is saved. `{"enabled": false}`
+  removes them and leaves the index alone.
 - `POST /v1/watch/run` with `{"dry_run": false}` → `202 {job}`. The server first unloads its own model.
   Then it starts `egemma2 watch --json` as a separate process. That process uses the saved settings, the
   same index, and the model the index was built with. You get `409` if a run is already going. That can be
