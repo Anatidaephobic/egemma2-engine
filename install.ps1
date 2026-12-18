@@ -4,17 +4,19 @@
 #
 # or, from a clone:  .\install.ps1
 #
-# It installs uv if needed, installs the `egemma2` command with the right PyTorch for your graphics
-# card (NVIDIA CUDA, AMD ROCm, or CPU), puts it on your PATH, downloads the EmbeddingGemma 2 model
-# (about 1.5 GB) and checks that it runs. Run it again at any time to update or repair the install.
+# It installs uv if needed, installs the `egemma2` command with llama.cpp, puts it on your PATH,
+# downloads the EmbeddingGemma 2 model (about 1 GB), times it on your graphics card (`egemma2 tune`)
+# and offers PyTorch (NVIDIA CUDA or AMD ROCm) only when that would index your files much faster.
+# Run it again at any time to update or repair the install.
 #
 # When run through `irm | iex` you can't pass parameters, so each one also reads an environment
 # variable: EGEMMA2_GPU, EGEMMA2_GFX, EGEMMA2_REF, EGEMMA2_SKIP_MODEL=1, EGEMMA2_NO_MODIFY_PATH=1,
 # EGEMMA2_YES=1.
 
 param(
-    # auto, nvidia, amd or cpu. auto looks at the graphics cards in this PC.
-    [string]$Gpu = $(if ($env:EGEMMA2_GPU) { $env:EGEMMA2_GPU } else { "auto" }),
+    # Install PyTorch straight away instead of llama.cpp first: auto, nvidia, amd or cpu.
+    # auto looks at the graphics cards in this PC. Leave it empty for llama.cpp.
+    [string]$Gpu = $env:EGEMMA2_GPU,
     # AMD only: your card's gfx target (for example gfx1012), if the installer can't tell it from the name.
     [string]$GfxTarget = $env:EGEMMA2_GFX,
     # The branch or tag to install when not run from a clone.
@@ -109,93 +111,107 @@ $cards = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
 $nvidia = $cards | Where-Object { $_ -match "NVIDIA" } | Select-Object -First 1
 $amd = $cards | Where-Object { $_ -match "Radeon" -and $_ -notmatch "Radeon\(TM\) Graphics|Vega \d+ Graphics" } | Select-Object -First 1
 
-$Gpu = $Gpu.ToLower()
-if ($Gpu -eq "auto") {
-    if ($nvidia) { $Gpu = "nvidia" } elseif ($amd) { $Gpu = "amd" } else { $Gpu = "cpu" }
-}
-switch ($Gpu) {
-    "nvidia" { Say "Graphics card: $(if ($nvidia) { $nvidia } else { 'NVIDIA' }). Installing PyTorch with CUDA." }
-    "amd" {
-        if (-not $GfxTarget) { $GfxTarget = Get-AmdGfxTarget "$amd" }
-        if (-not $GfxTarget) {
-            Warn "Can't tell which ROCm build fits '$amd'. Installing the CPU version instead."
+$Gpu = "$Gpu".ToLower()
+$WithTorch = [bool]$Gpu
+# Which PyTorch build would fit, for now or for later if `egemma2 tune` finds it worth it.
+function Resolve-TorchGpu([string]$Wanted) {
+    if ($Wanted -eq "" -or $Wanted -eq "auto") {
+        if ($nvidia) { $Wanted = "nvidia" } elseif ($amd) { $Wanted = "amd" } else { $Wanted = "cpu" }
+    }
+    if ($Wanted -eq "amd") {
+        if (-not $script:GfxTarget) { $script:GfxTarget = Get-AmdGfxTarget "$amd" }
+        if (-not $script:GfxTarget) {
+            Warn "Can't tell which ROCm build fits '$amd'. Using the CPU version of PyTorch instead."
             Warn "If your card is supported, run the installer again with EGEMMA2_GFX set to its gfx target (see docs/WINDOWS_PORT.md#amd-gpus-rocm)."
-            $Gpu = "cpu"
-        } else {
-            Say "Graphics card: $(if ($amd) { $amd } else { 'AMD' }) ($GfxTarget). Installing AMD's ROCm build of PyTorch."
+            $Wanted = "cpu"
         }
     }
-    "cpu" { Say "No NVIDIA or AMD graphics card found. Installing the CPU version of PyTorch (slower, but it works)." }
-    default { Fail "EGEMMA2_GPU must be auto, nvidia, amd or cpu, not '$Gpu'." }
+    if ($Wanted -notin @("nvidia", "amd", "cpu")) { Fail "EGEMMA2_GPU must be auto, nvidia, amd or cpu, not '$Wanted'." }
+    return $Wanted
+}
+if ($WithTorch) {
+    $Gpu = Resolve-TorchGpu $Gpu
+    switch ($Gpu) {
+        "nvidia" { Say "Graphics card: $(if ($nvidia) { $nvidia } else { 'NVIDIA' }). Installing PyTorch with CUDA." }
+        "amd" { Say "Graphics card: $(if ($amd) { $amd } else { 'AMD' }) ($GfxTarget). Installing AMD's ROCm build of PyTorch." }
+        "cpu" { Say "Installing the CPU version of PyTorch." }
+    }
 }
 
 # --- Source ---------------------------------------------------------------------------------------
 
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ("egemma2-install-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Path $Temp | Out-Null
-try {
-    $Source = $null
-    if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "pyproject.toml")) -and
-        (Select-String -Path (Join-Path $PSScriptRoot "pyproject.toml") -Pattern "name = `"$Package`"" -Quiet)) {
-        $Source = $PSScriptRoot
-        Say "Installing from this folder: $Source"
-    } else {
-        Say "Downloading egemma2 ($Ref)"
-        $zip = Join-Path $Temp "source.zip"
-        Invoke-WebRequest -UseBasicParsing "https://github.com/$Repo/archive/$Ref.zip" -OutFile $zip
-        Expand-Archive $zip -DestinationPath (Join-Path $Temp "src")
-        $Source = (Get-ChildItem (Join-Path $Temp "src") -Directory | Select-Object -First 1).FullName
-    }
+$Source = $null
+if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "pyproject.toml")) -and
+    (Select-String -Path (Join-Path $PSScriptRoot "pyproject.toml") -Pattern "name = `"$Package`"" -Quiet)) {
+    $Source = $PSScriptRoot
+    Say "Installing from this folder: $Source"
+} else {
+    Say "Downloading egemma2 ($Ref)"
+    $zip = Join-Path $Temp "source.zip"
+    Invoke-WebRequest -UseBasicParsing "https://github.com/$Repo/archive/$Ref.zip" -OutFile $zip
+    Expand-Archive $zip -DestinationPath (Join-Path $Temp "src")
+    $Source = (Get-ChildItem (Join-Path $Temp "src") -Directory | Select-Object -First 1).FullName
+}
 
-    # Pin everything to the versions in uv.lock, the ones CI tests, except the PyTorch packages,
-    # which come from the index that matches the graphics card.
-    $constraints = Join-Path $Temp "constraints.txt"
-    $saved = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    $lines = & $Uv export --frozen --no-hashes --no-emit-project --no-dev --all-extras --no-header --directory $Source 2>$null
-    $ErrorActionPreference = $saved
-    if ($LASTEXITCODE -ne 0) { Fail "Couldn't read uv.lock in $Source" }
-    $pins = $lines | Where-Object { $_ -match "^[A-Za-z0-9]" -and $_ -notmatch "^(torch|torchvision|triton|nvidia-|cuda-)" }
-    if ($Gpu -ne "amd") { $pins += $lines | Where-Object { $_ -match "^(torch|torchvision)==" } }
+# Pin everything to the versions in uv.lock, the ones CI tests, except the PyTorch packages,
+# which come from the index that matches the graphics card.
+$constraints = Join-Path $Temp "constraints.txt"
+$saved = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+$lines = & $Uv export --frozen --no-hashes --no-emit-project --no-dev --all-extras --no-header --directory $Source 2>$null
+$ErrorActionPreference = $saved
+if ($LASTEXITCODE -ne 0) { Fail "Couldn't read uv.lock in $Source" }
+$basePins = $lines | Where-Object { $_ -match "^[A-Za-z0-9]" -and $_ -notmatch "^(torch|torchvision|triton|nvidia-|cuda-)" }
+$torchPins = $lines | Where-Object { $_ -match "^(torch|torchvision)==" }
+
+# --- Install ----------------------------------------------------------------------------------
+
+$sourceUri = ([Uri](Resolve-Path $Source).Path).AbsoluteUri
+
+function Install-Egemma2 {
+    $pins = $basePins
+    if ($WithTorch -and $Gpu -ne "amd") { $pins += $torchPins }
     [IO.File]::WriteAllLines($constraints, [string[]]$pins)
-
-    # --- Install ----------------------------------------------------------------------------------
-
-    $sourceUri = ([Uri](Resolve-Path $Source).Path).AbsoluteUri
-    $requirement = "$Package[windows-ocr] @ $sourceUri"
-    $toolPython = $(if ($Gpu -eq "amd") { $RocmPython } else { $Python })
+    $extras = $(if ($WithTorch) { "windows-ocr,torch" } else { "windows-ocr" })
+    $requirement = "$Package[$extras] @ $sourceUri"
+    $toolPython = $(if ($WithTorch -and $Gpu -eq "amd") { $RocmPython } else { $Python })
     $backend = $(switch ($Gpu) { "nvidia" { "auto" } default { "cpu" } })
-
-    Say "Installing the egemma2 command (this downloads PyTorch and can take a few minutes)"
-    $installArgs = @("tool", "install", "--force", "--python", $toolPython, "--torch-backend", $backend, "--constraints")
+    $installArgs = @("tool", "install", "--force", "--python", $toolPython)
+    if ($WithTorch) {
+        $installArgs += @("--torch-backend", $backend)
+        Say "Installing the egemma2 command with PyTorch (a large download that can take a few minutes)"
+    } else {
+        Say "Installing the egemma2 command"
+    }
+    $installArgs += "--constraints"
     try {
         Run $Uv ($installArgs + @($constraints, $requirement))
     } catch {
-        if ($Gpu -ne "nvidia") { throw }
+        if (-not ($WithTorch -and $Gpu -eq "nvidia")) { throw }
         # The CUDA index for your driver may not have the exact version in uv.lock. Let uv pick one.
         Warn "Trying again with the newest PyTorch that your driver's CUDA index has"
         $looser = Join-Path $Temp "constraints-no-torch.txt"
         [IO.File]::WriteAllLines($looser, [string[]]($pins | Where-Object { $_ -notmatch "^(torch|torchvision)==" }))
         Run $Uv ($installArgs + @($looser, $requirement))
     }
+    $script:toolDir = (& $Uv tool dir).Trim()
+    $script:binDir = (& $Uv tool dir --bin).Trim()
+    $script:toolPy = Join-Path $script:toolDir "$Package\Scripts\python.exe"
+    $script:egemma2 = Join-Path $script:binDir "egemma2.exe"
 
-    $toolDir = (& $Uv tool dir).Trim()
-    $binDir = (& $Uv tool dir --bin).Trim()
-    $toolPy = Join-Path $toolDir "$Package\Scripts\python.exe"
-    $egemma2 = Join-Path $binDir "egemma2.exe"
-
-    if ($Gpu -eq "amd") {
+    if ($WithTorch -and $Gpu -eq "amd") {
         Say "Replacing PyTorch with AMD's ROCm build for $GfxTarget"
-        Run $Uv @("pip", "install", "--python", $toolPy, "--reinstall-package", "torch", "--reinstall-package", "torchvision",
+        Run $Uv @("pip", "install", "--python", $script:toolPy, "--reinstall-package", "torch", "--reinstall-package", "torchvision",
                   "--index-url", $RocmIndex, "torch[device-$GfxTarget]==$RocmTorch", "torchvision==$RocmTorchvision")
     }
-
-    if (-not $NoModifyPath) {
-        Run $Uv @("tool", "update-shell")
-    }
-    if (($env:PATH -split ";") -notcontains $binDir) { $env:PATH = "$binDir;$env:PATH" }
-} finally {
-    Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue
 }
+Install-Egemma2
+
+if (-not $NoModifyPath) {
+    Run $Uv @("tool", "update-shell")
+}
+if (($env:PATH -split ";") -notcontains $binDir) { $env:PATH = "$binDir;$env:PATH" }
 
 # --- ffmpeg ---------------------------------------------------------------------------------------
 
@@ -215,11 +231,30 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
 # --- Model and check ------------------------------------------------------------------------------
 
 if (-not $SkipModel) {
-    Say "Downloading the EmbeddingGemma 2 model (about 1.5 GB, only the first time)"
+    Say "Downloading the EmbeddingGemma 2 model (about 1 GB, only the first time)"
     # Without Developer Mode, Windows can't make the symlinks the Hugging Face cache prefers. It copies
     # instead, which works fine, so skip the long warning about it.
     $env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
     Run $egemma2 @("pull")
+
+    Say "Checking which runtime is fastest on this computer (about a minute)"
+    $saved = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $tuneJson = (& $egemma2 tune --json 2>$null) -join "`n"
+    $tuneExit = $LASTEXITCODE
+    $ErrorActionPreference = $saved
+    $tune = $null
+    if ($tuneExit -eq 0) { try { $tune = $tuneJson | ConvertFrom-Json } catch { } }
+    if (-not $tune) {
+        Warn "The runtime check failed, so egemma2 will use llama.cpp's defaults. Run egemma2 tune to see why."
+    } elseif (-not $WithTorch -and $tune.offer.pytorch) {
+        $question = "PyTorch would index your files about $($tune.offer.gain_percent)% faster on this graphics card. Download it (about $($tune.offer.download_gb) GB)?"
+        if (Ask $question) {
+            $WithTorch = $true
+            $Gpu = Resolve-TorchGpu "auto"
+            Install-Egemma2
+            Run $egemma2 @("tune")
+        }
+    }
 }
 
 Say "Checking the install"
@@ -228,7 +263,7 @@ $info = (& $egemma2 info 2>$null) -join "`n"
 $ErrorActionPreference = $saved
 $backendLine = ($info -split "`n" | Where-Object { $_ -match '"backend"' } | Select-Object -First 1)
 if ($backendLine) { Write-Host $backendLine.Trim() }
-if ($Gpu -ne "cpu" -and $backendLine -notmatch "cuda|NVIDIA|GeForce|RTX|Radeon|ROCm") {
+if (($nvidia -or $amd) -and $backendLine -notmatch "cuda|NVIDIA|GeForce|RTX|Radeon|ROCm") {
     Warn "egemma2 isn't using your graphics card. See docs/WINDOWS_PORT.md for help."
 }
 
@@ -239,3 +274,5 @@ Write-Host "  Index a folder:  egemma2 watch `"$([Environment]::GetFolderPath('M
 Write-Host "  Search:          egemma2 search `"what you're looking for`""
 if (-not $NoModifyPath) { Write-Host "  Open a new terminal first, so egemma2 is on your PATH." }
 Write-Host "  Update: run this installer again. Remove: uv tool uninstall $Package"
+
+Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue

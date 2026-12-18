@@ -5,12 +5,14 @@
 #
 # or, from a clone:  ./install.sh
 #
-# It installs uv if needed, installs the `egemma2` command (MLX on Apple Silicon; on Linux, PyTorch
-# for your NVIDIA or AMD card, or the CPU), puts it on your PATH, downloads the EmbeddingGemma 2
-# model (about 1.5 GB) and checks that it runs. Run it again at any time to update or repair it.
+# It installs uv if needed, installs the `egemma2` command (MLX on Apple Silicon; on Linux,
+# llama.cpp), puts it on your PATH, downloads the EmbeddingGemma 2 model and checks that it runs.
+# On Linux it then times the model on your graphics card (`egemma2 tune`) and offers PyTorch when
+# that would be much faster. Run it again at any time to update or repair it.
 #
 # Settings, as environment variables:
-#   EGEMMA2_GPU=auto|cpu      Linux only. auto lets uv pick CUDA, ROCm or CPU from your drivers.
+#   EGEMMA2_GPU=auto|cpu      Linux only. Install PyTorch straight away (auto lets uv pick CUDA,
+#                             ROCm or CPU from your drivers) instead of llama.cpp first.
 #   EGEMMA2_REF=main          branch or tag to install when not run from a clone
 #   EGEMMA2_SKIP_MODEL=1      don't download the model now
 #   EGEMMA2_NO_MODIFY_PATH=1  don't add the egemma2 folder to your PATH
@@ -21,7 +23,7 @@ set -eu
 REPO="Anatidaephobic/egemma2-engine"
 PACKAGE="egemma2-engine"
 PYTHON="3.13"
-GPU="${EGEMMA2_GPU:-auto}"
+GPU="${EGEMMA2_GPU:-}"
 REF="${EGEMMA2_REF:-main}"
 
 say() { printf '\033[36m==>\033[0m %s\n' "$*"; }
@@ -72,13 +74,13 @@ fi
 say "Using $("$UV" --version)"
 
 case "$GPU" in
-    auto|cpu) ;;
+    ""|auto|cpu) ;;
     *) fail "EGEMMA2_GPU must be auto or cpu, not '$GPU'." ;;
 esac
 if [ "$OS" = "Linux" ]; then
     if [ "$GPU" = "auto" ]; then
-        say "uv picks the PyTorch build (CUDA, ROCm or CPU) from your graphics drivers."
-    else
+        say "Installing PyTorch; uv picks the build (CUDA, ROCm or CPU) from your graphics drivers."
+    elif [ "$GPU" = "cpu" ]; then
         say "Installing the CPU version of PyTorch."
     fi
 fi
@@ -113,17 +115,26 @@ fi
 
 SOURCE_URL="file://$(printf '%s' "$SOURCE" | sed 's/ /%20/g')"
 install_tool() {
-    "$UV" tool install --force --python "$PYTHON" --torch-backend "$GPU" \
-        --constraints "$1" "$PACKAGE$EXTRA @ $SOURCE_URL"
+    if [ -n "$GPU" ]; then
+        "$UV" tool install --force --python "$PYTHON" --torch-backend "$GPU" \
+            --constraints "$1" "$PACKAGE$(torch_extra) @ $SOURCE_URL"
+    else
+        "$UV" tool install --force --python "$PYTHON" --constraints "$1" "$PACKAGE$EXTRA @ $SOURCE_URL"
+    fi
 }
-say "Installing the egemma2 command (this downloads the model libraries and can take a few minutes)"
-if ! install_tool "$TMP/constraints.txt"; then
-    [ "$GPU" = "auto" ] && [ "$OS" = "Linux" ] || fail "uv couldn't install egemma2. See the messages above."
-    # The PyTorch index for your card may not have the exact version in uv.lock. Let uv pick one.
-    warn "Trying again with the newest PyTorch that your graphics card's index has"
-    grep -vE '^(torch|torchvision)==' "$TMP/constraints.txt" > "$TMP/constraints-no-torch.txt" || true
-    install_tool "$TMP/constraints-no-torch.txt" || fail "uv couldn't install egemma2. See the messages above."
-fi
+# The extras with PyTorch added, for Linux.
+torch_extra() { [ "$OS" = "Linux" ] && echo "[linux-ocr,torch]" || echo "$EXTRA"; }
+install_all() {
+    if ! install_tool "$TMP/constraints.txt"; then
+        [ "$GPU" = "auto" ] && [ "$OS" = "Linux" ] || fail "uv couldn't install egemma2. See the messages above."
+        # The PyTorch index for your card may not have the exact version in uv.lock. Let uv pick one.
+        warn "Trying again with the newest PyTorch that your graphics card's index has"
+        grep -vE '^(torch|torchvision)==' "$TMP/constraints.txt" > "$TMP/constraints-no-torch.txt" || true
+        install_tool "$TMP/constraints-no-torch.txt" || fail "uv couldn't install egemma2. See the messages above."
+    fi
+}
+say "Installing the egemma2 command (this can take a few minutes)"
+install_all
 
 BIN_DIR="$("$UV" tool dir --bin)"
 EGEMMA2="$BIN_DIR/egemma2"
@@ -152,8 +163,21 @@ fi
 # --- Model and check ------------------------------------------------------------------------------
 
 if [ "${EGEMMA2_SKIP_MODEL:-}" != "1" ]; then
-    say "Downloading the EmbeddingGemma 2 model (about 1.5 GB, only the first time)"
+    say "Downloading the EmbeddingGemma 2 model (about 1 GB, only the first time)"
     "$EGEMMA2" pull
+    if [ "$OS" = "Linux" ]; then
+        say "Checking which runtime is fastest on this computer (about a minute)"
+        TUNE="$("$EGEMMA2" tune --json 2>/dev/null || true)"
+        GAIN="$(printf '%s' "$TUNE" | "$UV" run --no-project --python "$PYTHON" python -c \
+            'import json,sys; o=(json.load(sys.stdin) or {}).get("offer") or {}; print(o.get("gain_percent","") if o.get("pytorch") else "")' \
+            2>/dev/null || true)"
+        if [ -n "$GAIN" ] && [ -z "$GPU" ] \
+            && ask "PyTorch would index your files about $GAIN% faster on this graphics card. Download it (about 5 GB)?"; then
+            GPU="auto"
+            install_all
+            "$EGEMMA2" tune || warn "The runtime check failed. Run egemma2 tune yourself to see why."
+        fi
+    fi
 fi
 
 say "Checking the install"
