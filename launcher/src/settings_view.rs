@@ -1,24 +1,25 @@
-//! The settings window (mockup D): General, Watch & folders, Engine, About.
+//! The settings window (mockup D): Get started, General, Watch & folders, Engine, About.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AppContext as _, Context, ExternalPaths, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::api::{ApiError, FolderCount, Health, Job, LeftOut, WatchConfig, WatchStatus};
+use crate::api::{ApiError, Background, FolderCount, Health, Job, LeftOut, WatchConfig, WatchStatus};
 use crate::hotkey::Shortcut;
 use crate::results;
 use crate::settings::Settings;
 use crate::state::AppState;
-use crate::text_input::TextInput;
 use crate::theme::{Theme, ThemeChoice};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// First-run setup: folders, background updates, the first index.
+    Setup,
     General,
     Watch,
     Engine,
@@ -26,10 +27,11 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::General, Page::Watch, Page::Engine, Page::About];
+    const ALL: [Page; 5] = [Page::Setup, Page::General, Page::Watch, Page::Engine, Page::About];
 
     fn label(self) -> &'static str {
         match self {
+            Page::Setup => "Get started",
             Page::General => "General",
             Page::Watch => "Folders",
             Page::Engine => "Advanced",
@@ -54,25 +56,14 @@ pub struct SettingsView {
     watch_message: Option<String>,
     health: Option<Health>,
     engine_message: Option<String>,
-    server_url: Entity<TextInput>,
-    egemma2_path: Entity<TextInput>,
+    background: Option<Background>,
+    background_message: Option<String>,
     _poll: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsView {
     pub fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = Settings::get(cx).clone();
-        let server_url = cx.new(|cx| {
-            let mut input = TextInput::new(crate::api::DEFAULT_BASE_URL, cx);
-            input.set_text(settings.server_url.clone(), cx);
-            input
-        });
-        let egemma2_path = cx.new(|cx| {
-            let mut input = TextInput::new("Found automatically", cx);
-            input.set_text(settings.egemma2_path.clone(), cx);
-            input
-        });
         let subscriptions = vec![
             cx.observe(&AppState::entity(cx), |_, _, cx| cx.notify()),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
@@ -94,8 +85,8 @@ impl SettingsView {
             watch_message: None,
             health: None,
             engine_message: None,
-            server_url,
-            egemma2_path,
+            background: None,
+            background_message: None,
             _poll: None,
             _subscriptions: subscriptions,
         };
@@ -126,15 +117,20 @@ impl SettingsView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let client = AppState::client(cx);
-        let work = cx.background_executor().spawn(async move { (client.watch_status(), client.health()) });
+        let work = cx
+            .background_executor()
+            .spawn(async move { (client.watch_status(), client.health(), client.background()) });
         cx.spawn(async move |this, cx| {
-            let (status, health) = work.await;
+            let (status, health, background) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.status = match status {
                     Ok(status) => Load::Ready(status),
                     Err(err) => Load::Failed(err.to_string()),
                 };
                 this.health = health.ok();
+                if let Ok(background) = background {
+                    this.background = Some(background);
+                }
                 cx.notify();
             });
         })
@@ -166,6 +162,13 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    /// Saves the folders shown now without a message, e.g. the default ones on first run.
+    fn save_config_quietly(&mut self, cx: &mut Context<Self>) {
+        let Some(config) = self.config() else { return };
+        let client = AppState::client(cx);
+        cx.background_executor().spawn(async move { client.save_watch_config(&config) }).detach();
     }
 
     fn add_folders(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -306,27 +309,25 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn save_engine_fields(&mut self, cx: &mut Context<Self>) {
-        let url = self.server_url.read(cx).text().trim().to_string();
-        let path = self.egemma2_path.read(cx).text().trim().to_string();
-        if !url.starts_with("http://") {
-            self.engine_message = Some("The address starts with http://, like http://127.0.0.1:8174".into());
-            cx.notify();
-            return;
-        }
-        if !path.is_empty() && !std::path::Path::new(&path).is_file() {
-            self.engine_message = Some(format!("There's no program at {path}"));
-            cx.notify();
-            return;
-        }
-        Settings::update(cx, |s| {
-            s.server_url = url;
-            s.egemma2_path = path;
-        });
-        self.engine_message = Some("Saved.".into());
-        AppState::refresh(cx);
-        self.reload(cx);
+    fn set_background(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let client = AppState::client(cx);
+        let work = cx.background_executor().spawn(async move { client.set_background(enabled) });
+        self.background_message = Some(if enabled { "Turning on…".into() } else { "Turning off…".into() });
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(background) => {
+                        this.background_message = None;
+                        this.background = Some(background);
+                    }
+                    Err(err) => this.background_message = Some(format!("Couldn't change background updates: {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn unload_model(&mut self, cx: &mut Context<Self>) {
@@ -363,6 +364,7 @@ impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let page: AnyElement = match self.page {
+            Page::Setup => self.render_setup(&theme, cx).into_any_element(),
             Page::General => self.render_general(&theme, cx).into_any_element(),
             Page::Watch => self.render_watch(&theme, cx).into_any_element(),
             Page::Engine => self.render_engine(&theme, cx).into_any_element(),
@@ -567,16 +569,133 @@ fn segmented<T: Copy + PartialEq + 'static>(
         }))
 }
 
-fn field(input: &Entity<TextInput>, theme: &Theme) -> impl IntoElement {
-    div()
-        .w(px(300.))
-        .px(px(8.))
-        .py(px(5.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.panel)
-        .child(input.clone())
+/// The Documents folder, offered as the first folder to search.
+fn documents_folder() -> Option<String> {
+    dirs::document_dir().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned())
+}
+
+impl SettingsView {
+    /// The switch for updates that run while the app is closed (Task Scheduler or systemd).
+    fn background_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let label = "Keep updating in the background";
+        let row = match &self.background {
+            Some(b) if b.supported => {
+                let on = b.enabled;
+                setting_row(
+                    label,
+                    Some("Checks your folders for new and changed files twice a day, even when this app is closed."),
+                    toggle("background", on, theme).on_click(cx.listener(move |this, _, _, cx| this.set_background(!on, cx))),
+                    theme,
+                )
+                .into_any_element()
+            }
+            Some(_) => setting_row(
+                label,
+                Some("Not available on this computer yet. Update now works any time."),
+                div().text_color(theme.faint).child("Not yet"),
+                theme,
+            )
+            .into_any_element(),
+            None => setting_row(label, None, div().text_color(theme.faint).child("…"), theme).into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .when_some(self.background_message.clone(), |d, m| d.child(div().text_color(theme.muted).child(m)))
+            .into_any_element()
+    }
+
+    /// First-run setup, all in the window: folders, background updates, then the first index.
+    fn render_setup(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let intro = div()
+            .pt(px(6.))
+            .text_color(theme.muted)
+            .child("egemma2 searches inside the files in the folders you choose. Everything stays on this computer.");
+        let status = match &self.status {
+            Load::Ready(status) => status,
+            Load::Loading | Load::Failed(_) => {
+                let server = AppState::entity(cx).read(cx).server.describe();
+                return div()
+                    .flex()
+                    .flex_col()
+                    .child(heading("Get started", theme))
+                    .child(intro)
+                    .child(div().pt(px(16.)).text_color(theme.muted).child(server))
+                    .into_any_element();
+            }
+        };
+        let home = results::home_dir();
+        let folders = status.config.folders.clone();
+        let documents = documents_folder().filter(|d| !folders.contains(d));
+
+        let step_folders = section("1. Choose folders to search", theme)
+            .when(folders.is_empty(), |d| d.child(div().text_color(theme.muted).child("No folders yet.")))
+            .children(folders.iter().map(|f| {
+                div().px(px(10.)).py(px(6.)).rounded(px(6.)).bg(theme.panel).truncate().child(results::shorten_path(f, &home))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .pt(px(4.))
+                    .when_some(documents, |d, docs| {
+                        d.child(button("add-documents", "Add Documents", folders.is_empty(), theme).on_click(cx.listener(
+                            move |this, _, _, cx| this.add_folders(vec![PathBuf::from(&docs)], cx),
+                        )))
+                    })
+                    .child(
+                        button("choose-folders", "Choose folders…", false, theme)
+                            .on_click(cx.listener(|this, _, window, cx| this.pick_folders(FolderPurpose::Watch, window, cx))),
+                    ),
+            )
+            .child(div().text_size(px(12.)).text_color(theme.faint).child("You can change these, and what's left out, under Folders."));
+
+        let step_background = section("2. Keep it up to date", theme).child(self.background_row(theme, cx));
+        // The runtime auto-picker's first-run speed check goes here as its own step.
+
+        let shortcut = Shortcut::parse(&Settings::get(cx).shortcut).map(|s| s.display()).unwrap_or_default();
+        let files = status.index.files.unwrap_or(0);
+        let saved = status.config_saved;
+        let notice = self.watch_message.clone().or_else(|| job_notice(status.job.as_ref()));
+        let step_index = section("3. Build your search index", theme)
+            .child(div().text_color(theme.muted).child(if status.running {
+                "Reading your files. The first time takes a while; you can close this window and search as it goes.".to_string()
+            } else if files > 0 {
+                format!("Ready: {} files. Press {shortcut} to search.", results::thousands(files))
+            } else {
+                "egemma2 reads your files once now, then keeps up with changes.".to_string()
+            }))
+            .when_some(notice, |d, m| d.child(div().text_color(theme.accent).child(m)))
+            .child(div().flex().gap(px(8.)).pt(px(4.)).map(|d| {
+                if status.running {
+                    d.child(button("setup-cancel", "Stop", false, theme).on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))))
+                } else if folders.is_empty() {
+                    d.child(div().text_color(theme.faint).child("Add a folder first."))
+                } else {
+                    d.child(
+                        button("setup-start", if files > 0 { "Update now" } else { "Start" }, files == 0, theme)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !saved {
+                                    // Keep the folders shown, so setup doesn't open again next time.
+                                    this.save_config_quietly(cx);
+                                }
+                                this.start_run(false, cx)
+                            })),
+                    )
+                }
+            }));
+
+        div()
+            .flex()
+            .flex_col()
+            .child(heading("Get started", theme))
+            .child(intro)
+            .child(step_folders)
+            .child(step_background)
+            .child(step_index)
+            .into_any_element()
+    }
 }
 
 impl SettingsView {
@@ -850,7 +969,8 @@ impl SettingsView {
 
         let minutes = config.max_minutes;
         let on_battery = config.on_battery;
-        let schedule = section_with_tip("Updates", BACKGROUND_NOTE, theme)
+        let schedule = section("Updates", theme)
+            .child(self.background_row(theme, cx))
             .child(setting_row(
                 "Stop each update after",
                 Some("A long update pauses here and picks up next time."),
@@ -962,28 +1082,14 @@ impl SettingsView {
                 section("Running it", theme)
                     .child(setting_row(
                         "Start search automatically",
-                        Some("Runs egemma2 in the background while this app is open, and stops it when you quit."),
+                        Some("Keeps search ready while this app is open, and stops it when you quit."),
                         toggle("start-server", start_server, theme).on_click(cx.listener(move |_, _, _, cx| {
                             Settings::update(cx, |s| s.start_server = !start_server);
                             AppState::refresh(cx);
                         })),
                         theme,
                     ))
-                    .child(setting_row("Address", None, field(&self.server_url, theme), theme))
-                    .child(setting_row(
-                        "egemma2 program",
-                        Some("Leave empty to find it automatically."),
-                        field(&self.egemma2_path, theme),
-                        theme,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(button("save-engine", "Save", true, theme).on_click(cx.listener(|this, _, _, cx| this.save_engine_fields(cx))))
-                            .when_some(self.engine_message.clone(), |d, m| d.child(div().text_color(theme.muted).child(m))),
-                    ),
+                    .when_some(self.engine_message.clone(), |d, m| d.child(div().text_color(theme.muted).child(m))),
             )
     }
 
@@ -1035,13 +1141,6 @@ fn step_minutes(current: f64, up: bool) -> f64 {
     });
     if up { STEPS[(i + 1).min(STEPS.len() - 1)] } else { STEPS[i.saturating_sub(1)] }
 }
-
-/// How to keep the index current without the app: a one-time command in a terminal.
-const BACKGROUND_NOTE: &str = if cfg!(target_os = "macos") {
-    "To update in the background, run `egemma2 watch --setup` once in Terminal. Update now works without it."
-} else {
-    "To update in the background, run `egemma2 watch --setup` once in a terminal. Update now works without it."
-};
 
 const LEFT_OUT_NOTE: &str = if cfg!(windows) {
     "Some of your folders hold these. They're skipped unless you turn them on. App settings in AppData stay out either way; add an AppData folder under Exceptions to search it."

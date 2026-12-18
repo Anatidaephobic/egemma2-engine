@@ -341,6 +341,7 @@ def build_watch_router(
     runner: WatchJobRunner,
     command_prefix: Optional[list[str]] = None,
     before_run: Optional[Callable[[], None]] = None,
+    background: Any = None,
 ) -> APIRouter:
     """Watch routes. `command_prefix` replaces `python -m egemma2.cli` (tests use a stand-in)."""
     router = APIRouter()
@@ -409,6 +410,30 @@ def build_watch_router(
         if dry_run:
             command.append("--dry-run")
         return command
+
+    if background is None:
+        from . import background as background_module
+
+        background = background_module
+
+    @router.get("/v1/watch/background")
+    def get_background() -> dict[str, Any]:
+        return background.status()
+
+    @router.put("/v1/watch/background")
+    def put_background(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        if not body.get("enabled"):
+            return background.disable()
+        config, saved = load_config()
+        if not config.folders:
+            raise HTTPException(status_code=409, detail="Add a folder first.")
+        if not saved:
+            # The scheduled runs read the saved settings, so keep the folders shown now.
+            watch_settings.save_watch_config(config, config_path())
+        try:
+            return background.enable(config_path=config_path(), db_path=db_path())
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @router.get("/v1/watch/config")
     def get_config() -> dict[str, Any]:

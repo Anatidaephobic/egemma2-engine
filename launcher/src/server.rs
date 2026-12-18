@@ -37,7 +37,7 @@ impl ServerState {
             ServerState::Running(_) => "Search is running".into(),
             ServerState::Starting => "Starting search…".into(),
             ServerState::NotInstalled => {
-                "Can't find egemma2 on this computer. Install it, or point to it in Settings › Advanced.".into()
+                "The search engine isn't installed. Run the egemma2 installer again.".into()
             }
             ServerState::Stopped => "Search isn't running. Turn on starting it in Settings › Advanced.".into(),
             ServerState::Failed(why) => format!("Search didn't start: {why}"),

@@ -13,6 +13,8 @@ pub struct AppState {
     pub server: ServerState,
     pub watch: Option<WatchSummary>,
     pub watch_error: Option<String>,
+    /// Whether this run of the app has checked for a first-run setup yet.
+    setup_checked: bool,
     _poller: Option<Task<()>>,
 }
 
@@ -22,7 +24,7 @@ impl Global for SharedState {}
 impl AppState {
     pub fn init(cx: &mut App) {
         let entity = cx.new(|cx| {
-            let mut state = AppState { server: ServerState::Checking, watch: None, watch_error: None, _poller: None };
+            let mut state = AppState { server: ServerState::Checking, watch: None, watch_error: None, setup_checked: false, _poller: None };
             state._poller = Some(state.start_polling(cx));
             state
         });
@@ -41,18 +43,28 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             loop {
                 let (client, settings) = cx.update(|cx| (AppState::client(cx), Settings::get(cx).clone()));
+                let check_setup = this.update(cx, |state, _| !state.setup_checked).unwrap_or(false);
                 let background = cx.background_executor().clone();
-                let (server, watch) = background
+                let (server, watch, needs_setup) = background
                     .spawn(async move {
                         let server = server::ensure_running(&client, &settings);
                         let watch = server.is_running().then(|| client.watch_summary());
-                        (server, watch)
+                        // No saved folders yet: this is a first run, so show the setup.
+                        let needs_setup = (check_setup && server.is_running())
+                            .then(|| client.watch_config().map(|c| !c.saved).unwrap_or(false));
+                        (server, watch, needs_setup)
                     })
                     .await;
                 let running = server.is_running();
                 let keep_going = this
                     .update(cx, |state, cx| {
                         state.server = server;
+                        if let Some(needs) = needs_setup {
+                            state.setup_checked = true;
+                            if needs {
+                                cx.defer(|cx| crate::window::open_settings(Some(crate::settings_view::Page::Setup), cx));
+                            }
+                        }
                         match watch {
                             Some(Ok(summary)) => {
                                 state.watch = Some(summary);

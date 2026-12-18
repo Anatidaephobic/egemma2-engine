@@ -759,3 +759,23 @@ def test_path_spellings_still_refuse_files_outside_the_index(api, tmp_path):
     assert client.get("/v1/context", params={"path": str(link), "chunk_index": 0}).json()["found"] is False
     r = client.post("/v1/search/similar", json={"path": str(alias / "link.png"), "chunk_index": 0})
     assert r.status_code == 404
+
+
+def test_background_updates_save_the_folders_first(api, tmp_path, monkeypatch):
+    from egemma2 import background
+
+    client, *_ = api
+    calls: list = []
+    monkeypatch.setattr(background, "status", lambda: {"supported": True, "enabled": False})
+    monkeypatch.setattr(background, "enable", lambda **kw: calls.append(kw) or {"supported": True, "enabled": True})
+    monkeypatch.setattr(background, "disable", lambda: {"supported": True, "enabled": False})
+    assert client.get("/v1/watch/background").json() == {"supported": True, "enabled": False}
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    # Unsaved default folders are saved first, since the scheduled runs read the saved file.
+    assert client.put("/v1/watch/background", json={"enabled": True}).json()["enabled"] is True
+    assert (tmp_path / "watch_config.json").is_file()
+    client.put("/v1/watch/config", json={"folders": [str(folder)]})
+    client.put("/v1/watch/background", json={"enabled": True})
+    assert calls[-1]["config_path"] == tmp_path / "watch_config.json"
+    assert client.put("/v1/watch/background", json={"enabled": False}).json()["enabled"] is False
