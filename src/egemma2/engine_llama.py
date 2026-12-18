@@ -61,7 +61,7 @@ VIDEO_UNAVAILABLE = "Video needs the PyTorch or MLX runtime; egemma2 is using ll
 # llama.cpp scales images itself; this only keeps huge photos from being sent whole.
 _MAX_IMAGE_SIDE = 2048
 # llama.cpp enlarges small pictures differently from Google's processor (similarity about 0.98
-# for a 256-pixel picture on the RX 5500 XT). Enlarging them here first brings it to 0.9999.
+# for a 256-pixel picture on the RX 5500 XT). Enlarging them here first (bicubic) brings it to 0.9999.
 _MIN_IMAGE_SIDE = 768
 
 
@@ -271,7 +271,7 @@ def _image_bytes(src: Union[str, Path, Image.Image, bytes]) -> bytes:
         elif max(im.size) < _MIN_IMAGE_SIDE:
             scale = _MIN_IMAGE_SIDE / max(im.size)
             size = (max(1, round(im.size[0] * scale)), max(1, round(im.size[1] * scale)))
-            big = im.resize(size, Image.Resampling.LANCZOS)
+            big = im.resize(size, Image.Resampling.BICUBIC)
             if im is not src:
                 im.close()
             im = big
