@@ -213,11 +213,13 @@ def measure(kinds: tuple[str, ...] = KINDS) -> tuple[dict[str, np.ndarray], dict
                             "speeds": {}}
     vecs: dict[str, np.ndarray] = {}
     try:
-        engine.embed_texts(docs[:4], task="Document")
-        start = time.perf_counter()
         vecs["text_docs"] = engine.embed_texts(docs, task="Document")
-        info["speeds"]["text"] = len(docs) / (time.perf_counter() - start)
         vecs["text_queries"] = engine.embed_texts(queries, task="SearchQuery")
+        # Time chunk-sized texts (about 300 words, like Watch's chunks), not the short check texts.
+        chunks = [" ".join(docs[(i + j) % len(docs)] for j in range(20)) for i in range(0, len(docs), 4)]
+        start = time.perf_counter()
+        engine.embed_texts(chunks, task="Document")
+        info["speeds"]["text"] = len(chunks) / (time.perf_counter() - start)
         if "image" in kinds:
             images = make_images()
             engine.embed_images(images[:1])
@@ -268,7 +270,7 @@ def reference() -> Optional[dict[str, np.ndarray]]:
     try:
         with resources.files("egemma2.assets").joinpath("runtime_check_ref.npz").open("rb") as fh:
             with np.load(fh) as data:
-                return {k: data[k] for k in data.files}
+                return {k: data[k].astype(np.float32) for k in data.files}
     except (FileNotFoundError, OSError):
         return None
 
@@ -556,7 +558,10 @@ def _main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[0] in ("measure", "reference"):
         kinds = tuple(argv[2].split(",")) if len(argv) > 2 else KINDS
         vecs, info = measure(kinds)
-        np.savez(argv[1], **vecs)
+        if argv[0] == "reference":  # float16 keeps the packaged file small; cosine error is about 1e-6
+            np.savez_compressed(argv[1], **{k: v.astype(np.float16) for k, v in vecs.items()})
+        else:
+            np.savez(argv[1], **vecs)
         print(json.dumps(info), flush=True)
         return 0
     print("usage: python -m egemma2.runtime_pick measure|reference OUT.npz [kinds]", file=sys.stderr)

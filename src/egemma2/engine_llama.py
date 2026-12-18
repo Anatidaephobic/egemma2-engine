@@ -60,6 +60,9 @@ PROBES_UNAVAILABLE = (
 VIDEO_UNAVAILABLE = "Video needs the PyTorch or MLX runtime; egemma2 is using llama.cpp on this computer."
 # llama.cpp scales images itself; this only keeps huge photos from being sent whole.
 _MAX_IMAGE_SIDE = 2048
+# llama.cpp enlarges small pictures differently from Google's processor (similarity about 0.98
+# for a 256-pixel picture on the RX 5500 XT). Enlarging them here first brings it to 0.9999.
+_MIN_IMAGE_SIDE = 768
 
 
 def resolve_local_model_path(model_id: str) -> Path:
@@ -265,6 +268,13 @@ def _image_bytes(src: Union[str, Path, Image.Image, bytes]) -> bytes:
     try:
         if max(im.size) > _MAX_IMAGE_SIDE:
             im.thumbnail((_MAX_IMAGE_SIDE, _MAX_IMAGE_SIDE), Image.Resampling.BICUBIC)
+        elif max(im.size) < _MIN_IMAGE_SIDE:
+            scale = _MIN_IMAGE_SIDE / max(im.size)
+            size = (max(1, round(im.size[0] * scale)), max(1, round(im.size[1] * scale)))
+            big = im.resize(size, Image.Resampling.LANCZOS)
+            if im is not src:
+                im.close()
+            im = big
         buf = io.BytesIO()
         im.save(buf, format="PNG", compress_level=1)
         return buf.getvalue()
