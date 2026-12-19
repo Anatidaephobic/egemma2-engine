@@ -101,6 +101,10 @@ def _backend_label() -> str:
         import mlx.core as mx
 
         return f"Apple MLX ({mx.default_device()})"
+    if engine_common.BACKEND == "llama":
+        from .runtime_pick import describe_choice
+
+        return describe_choice()
     from .engine_torch import accelerator_name, pick_device, pick_dtype
 
     import torch
@@ -120,6 +124,21 @@ def _cmd_pull(args: argparse.Namespace) -> int:
     model_id = resolve_model_id(args.model)
     t0 = time.perf_counter()
     print(f"Downloading / verifying {model_id} ...", file=sys.stderr)
+    from . import engine_common
+
+    if engine_common.BACKEND == "llama":
+        from .engine_llama import ensure_files
+
+        files = ensure_files()
+        sizes = {k: v.stat().st_size for k, v in files.items() if v.is_file()}
+        payload = {
+            "runtime": "llama.cpp",
+            "files": {k: str(v) for k, v in files.items()},
+            "size_mb": round(sum(sizes.values()) / (1024 * 1024), 2),
+            "elapsed_seconds": round(time.perf_counter() - t0, 2),
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
     path = resolve_local_model_path(model_id)
     total_bytes = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
     elapsed = time.perf_counter() - t0
@@ -160,6 +179,21 @@ def _index_stats(db_path: Path) -> Optional[dict[str, Any]]:
         return store.stats()
 
 
+def _cmd_tune(args: argparse.Namespace) -> int:
+    from . import runtime_pick
+
+    try:
+        choice = runtime_pick.tune(if_needed=args.if_needed, quiet=args.json)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(choice, indent=2))
+    else:
+        print("\n".join(runtime_pick.summary_lines(choice)))
+    return 0
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     model_id = resolve_model_id(args.model)
     from .engine_common import cached_model_snapshot, hf_hub_cache_dir, snapshot_size_bytes
@@ -167,6 +201,16 @@ def _cmd_info(args: argparse.Namespace) -> int:
     snapshot = cached_model_snapshot(model_id)
     cached = snapshot is not None
     cached_mb = round(snapshot_size_bytes(snapshot) / (1024 * 1024), 2) if snapshot is not None else 0.0
+    from . import engine_common
+
+    if engine_common.BACKEND == "llama":
+        from .engine_llama import current_settings
+        from .llama_runtime import gguf_file
+
+        cfg = current_settings()
+        found = [gguf_file(k, cfg[f"{k}_quant"], download=False) for k in ("model", "mmproj")]
+        cached = all(p is not None for p in found)
+        cached_mb = round(sum(p.stat().st_size for p in found if p is not None) / (1024 * 1024), 2)
 
     if args.db is None:
         index_stats = _index_stats(DEFAULT_DB_PATH.resolve())
@@ -1357,6 +1401,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_info.set_defaults(func=_cmd_info)
 
     # embed
+    p_tune = sub.add_parser("tune", help="Check which runtime is fastest and accurate on this computer, and use it.")
+    p_tune.add_argument("--if-needed", action="store_true", help="Only re-check if the computer or library changed.")
+    p_tune.add_argument("--json", action="store_true", help="Print the full result as JSON.")
+    p_tune.set_defaults(func=_cmd_tune)
+
     p_embed = sub.add_parser("embed", help="Embed text, code, images, audio, video, or interleaved inputs.")
     _add_dtype_arg(p_embed)
     _add_common_model_args(p_embed)

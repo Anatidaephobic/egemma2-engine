@@ -348,6 +348,10 @@ class _MLXPhaseEmbedder:
 
         if BACKEND == "mlx":
             return version("mlx-vlm"), probes
+        if BACKEND == "llama":
+            from .engine_llama import version_label
+
+            return version_label(), probes
         # Vectors from different backends/precisions differ slightly, so the
         # parity key names the backend; an index built on a Mac re-embeds here.
         return f"torch-{version('torch')}+transformers-{version('transformers')}", probes

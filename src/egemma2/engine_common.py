@@ -18,7 +18,8 @@ from typing import Any, Literal, Optional, Union
 import numpy as np
 from PIL import Image
 
-Backend = Literal["mlx", "torch"]
+Backend = Literal["mlx", "torch", "llama"]
+_BACKENDS = ("mlx", "torch", "llama")
 _FFMPEG_INSTALL_HINT = (
     "winget install Gyan.FFmpeg" if sys.platform == "win32"
     else "brew install ffmpeg" if sys.platform == "darwin" else "your package manager, e.g. apt install ffmpeg"
@@ -32,28 +33,43 @@ def _available(module: str) -> bool:
         return False
 
 
+def _llama_supported() -> bool:
+    from .llama_runtime import platform_key
+
+    return platform_key() is not None
+
+
 def select_backend(env: Optional[str] = None) -> Backend:
     """Pick the inference backend without importing it.
 
-    ``EGEMMA2_BACKEND`` (``mlx`` or ``torch``) wins. Otherwise Apple Silicon uses
-    MLX when installed and every other platform (Windows, Linux, Intel Macs)
-    uses PyTorch, falling back to whichever one is installed.
+    ``EGEMMA2_BACKEND`` (``mlx``, ``torch`` or ``llama``) wins. Apple Silicon uses MLX
+    when installed. Elsewhere the runtime that ``egemma2 tune`` saved in
+    ``runtime.json`` is used; with no saved choice, PyTorch if it is installed, else
+    llama.cpp, which downloads itself on first use.
     """
     choice = (os.environ.get("EGEMMA2_BACKEND", "") if env is None else env).strip().lower()
-    if choice in ("mlx", "torch"):
+    if choice in _BACKENDS:
         return choice  # type: ignore[return-value]
     if choice:
-        raise ValueError(f"EGEMMA2_BACKEND must be 'mlx' or 'torch', got {choice!r}")
+        raise ValueError(f"EGEMMA2_BACKEND must be 'mlx', 'torch' or 'llama', got {choice!r}")
     apple_silicon = sys.platform == "darwin" and platform.machine() == "arm64"
     if apple_silicon and _available("mlx"):
         return "mlx"
+    from .runtime_pick import load_choice
+
+    saved = (load_choice() or {}).get("runtime")
+    if saved == "torch" and _available("torch"):
+        return "torch"
+    if saved == "llama" and _llama_supported():
+        return "llama"
     if _available("torch"):
         return "torch"
+    if _llama_supported():
+        return "llama"
     if _available("mlx"):
         return "mlx"
     raise ImportError(
-        "No inference backend found. On Windows or Linux install PyTorch "
-        "(pip install torch), on Apple Silicon install MLX (pip install mlx mlx-vlm)."
+        "No inference backend found for this computer. Run the egemma2 installer again to add PyTorch."
     )
 
 
@@ -129,7 +145,7 @@ _TASK_ALIASES: dict[str, Optional[str]] = {
 _FFMPEG_AUDIO_EXTS = {".m4a", ".aac", ".opus", ".mp4", ".mov", ".mkv", ".webm", ".aiff", ".wma"}
 
 
-if BACKEND == "torch":
+if BACKEND in ("torch", "llama"):
     # The PyTorch backend runs Google's original bf16 checkpoint (bf16 on CUDA, float32 on CPU).
     MODEL_ALIASES.update({"bf16": TORCH_DEFAULT_MODEL_ID, "fp32": TORCH_DEFAULT_MODEL_ID,
                           "torch": TORCH_DEFAULT_MODEL_ID})
@@ -139,7 +155,7 @@ def resolve_model_id(model_id: Optional[str] = None) -> str:
     """Resolve short aliases like '8bit' or 'bf16' to full Hugging Face repo IDs."""
     raw = (model_id or DEFAULT_MODEL_ID).strip()
     resolved = MODEL_ALIASES.get(raw.lower(), raw)
-    if BACKEND == "torch" and resolved.lower().startswith("mlx-community/"):
+    if BACKEND in ("torch", "llama") and resolved.lower().startswith("mlx-community/"):
         raise ValueError(
             f"{resolved} is an MLX checkpoint that only runs on Apple Silicon. The PyTorch backend "
             f"(Windows and Linux) uses {TORCH_DEFAULT_MODEL_ID}; pass --model google or omit --model."

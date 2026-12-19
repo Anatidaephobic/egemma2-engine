@@ -32,11 +32,15 @@ def test_select_backend_env_override_and_errors() -> None:
         engine_common.select_backend("onnx")
 
 
-def test_select_backend_prefers_torch_off_apple_silicon(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_select_backend_prefers_torch_off_apple_silicon(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(engine_common.sys, "platform", "win32")
+    monkeypatch.setenv("EGEMMA2_DATA_DIR", str(tmp_path))  # no saved runtime choice
     monkeypatch.setattr(engine_common, "_available", lambda name: True)
+    monkeypatch.setattr(engine_common, "_llama_supported", lambda: True)
     assert engine_common.select_backend("") == "torch"
     monkeypatch.setattr(engine_common, "_available", lambda name: name == "mlx")
+    assert engine_common.select_backend("") == "llama"
+    monkeypatch.setattr(engine_common, "_llama_supported", lambda: False)
     assert engine_common.select_backend("") == "mlx"
     monkeypatch.setattr(engine_common, "_available", lambda name: False)
     with pytest.raises(ImportError, match="PyTorch"):
@@ -54,7 +58,7 @@ def test_engine_facade_is_the_selected_backend() -> None:
     from egemma2 import engine
 
     assert engine.__name__ == f"egemma2.engine_{engine_common.BACKEND}"
-    assert engine.EmbeddingEngine.BACKEND_NAME in ("Apple MLX", "PyTorch")
+    assert engine.EmbeddingEngine.BACKEND_NAME in ("Apple MLX", "PyTorch", "llama.cpp")
 
 
 # --- CPU counters, power and idle -----------------------------------------------

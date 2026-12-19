@@ -8,11 +8,8 @@ dependencies = [
     # Apple Silicon: MLX backend.
     "mlx>=0.32.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-vlm>=0.8.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    # Windows, Linux and Intel Macs: PyTorch backend (native EmbeddingGemma2Model, transformers >= 5.19).
-    # The default PyPI torch wheel on Windows is CPU-only; for an NVIDIA GPU install the CUDA wheel first:
-    #   pip install torch --index-url https://download.pytorch.org/whl/cu128
-    "torch>=2.6; sys_platform != 'darwin' or platform_machine != 'arm64'",
-    "torchvision>=0.21; sys_platform != 'darwin' or platform_machine != 'arm64'",
+    # Windows, Linux and Intel Macs run llama.cpp by default (downloaded on first use, see
+    # llama_runtime.py); the PyTorch backend is the optional `torch` extra below.
     "librosa>=0.10; sys_platform != 'darwin' or platform_machine != 'arm64'",
     "av>=12; sys_platform != 'darwin' or platform_machine != 'arm64'",
     "opencv-python-headless>=4.9; sys_platform != 'darwin' or platform_machine != 'arm64'",
@@ -32,6 +29,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# PyTorch backend for Windows, Linux and Intel Macs (native EmbeddingGemma2Model). About 5 GB with a
+# GPU build; `egemma2 tune` says whether it beats llama.cpp on this computer. The default PyPI torch
+# wheel on Windows is CPU-only; install.ps1 picks the CUDA or ROCm build.
+torch = [
+    "torch>=2.6; sys_platform != 'darwin' or platform_machine != 'arm64'",
+    "torchvision>=0.21; sys_platform != 'darwin' or platform_machine != 'arm64'",
+]
 # OCR for screenshots and rendered PDFs on Windows: the built-in Windows OCR engine
 # through WinRT, with RapidOCR (ONNX) as a fallback when no OCR language pack is installed.
 windows-ocr = [
